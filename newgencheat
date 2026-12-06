@@ -2,6 +2,7 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -25,7 +26,7 @@ local CONFIG = {
 	UpdateDelay = 0.1,
 	M1Cooldown = 0.1,
 	PatrolSpeed = 0.5,
-	FarmHeight = 6, -- studs above the enemy
+	FarmHeight = 4.5, -- studs above the enemy (within shorter melee reach)
 	BountyHeight = 4, -- studs above the player
 	QuestMode = "Auto",
 	ManualQuest = nil,
@@ -114,20 +115,20 @@ local codesRunning = false
 
 -- ================= NOTIFICATIONS =================
 local STYLES = {
-	fruit = { "FRUIT", Color3.fromRGB(255, 70, 90) },
-	quest = { "QUEST", Color3.fromRGB(60, 170, 255) },
-	complete = { "QUEST COMPLETE", Color3.fromRGB(255, 200, 40) },
-	level = { "LEVEL UP", Color3.fromRGB(80, 220, 110) },
-	bounty = { "BOUNTY", Color3.fromRGB(255, 130, 30) },
-	shop = { "SHOP", Color3.fromRGB(180, 110, 255) },
-	haki = { "HAKI", Color3.fromRGB(150, 150, 255) },
-	ken = { "KEN", Color3.fromRGB(80, 220, 220) },
-	farm = { "FARM", Color3.fromRGB(120, 200, 120) },
-	stats = { "STATS", Color3.fromRGB(255, 160, 200) },
-	chest = { "CHEST", Color3.fromRGB(230, 190, 90) },
-	on = { "ENABLED", Color3.fromRGB(60, 200, 80) },
-	off = { "DISABLED", Color3.fromRGB(140, 140, 150) },
-	info = { "INFO", Color3.fromRGB(170, 170, 185) },
+	fruit = { "FRUIT", Color3.fromRGB(244, 63, 94) },
+	quest = { "QUEST", Color3.fromRGB(56, 189, 248) },
+	complete = { "COMPLETE", Color3.fromRGB(250, 204, 21) },
+	level = { "LEVEL UP", Color3.fromRGB(52, 211, 153) },
+	bounty = { "BOUNTY", Color3.fromRGB(251, 146, 60) },
+	shop = { "SHOP", Color3.fromRGB(168, 85, 247) },
+	haki = { "HAKI", Color3.fromRGB(129, 140, 248) },
+	ken = { "KEN", Color3.fromRGB(45, 212, 191) },
+	farm = { "FARM", Color3.fromRGB(74, 222, 128) },
+	stats = { "STATS", Color3.fromRGB(244, 114, 182) },
+	chest = { "CHEST", Color3.fromRGB(234, 179, 8) },
+	on = { "ENABLED", Color3.fromRGB(52, 211, 153) },
+	off = { "DISABLED", Color3.fromRGB(148, 163, 184) },
+	info = { "INFO", Color3.fromRGB(148, 163, 184) },
 }
 
 local oldNotify = PlayerGui:FindFirstChild("AutoFarmNotify")
@@ -141,8 +142,8 @@ NotifyGui.Parent = PlayerGui
 
 local Holder = Instance.new("Frame")
 Holder.AnchorPoint = Vector2.new(1, 1)
-Holder.Position = UDim2.new(1, -12, 1, -12)
-Holder.Size = UDim2.new(0, 270, 1, -24)
+Holder.Position = UDim2.new(1, -16, 1, -16)
+Holder.Size = UDim2.new(0, 260, 1, -32)
 Holder.BackgroundTransparency = 1
 Holder.Parent = NotifyGui
 
@@ -160,25 +161,34 @@ local function Notify(kind, message, duration)
 	notifyOrder += 1
 
 	local slot = Instance.new("Frame")
-	slot.Size = UDim2.new(1, 0, 0, 64)
+	slot.Size = UDim2.new(1, 0, 0, 54)
 	slot.BackgroundTransparency = 1
 	slot.LayoutOrder = notifyOrder
 	slot.Parent = Holder
 
 	local card = Instance.new("Frame")
 	card.Size = UDim2.fromScale(1, 1)
-	card.Position = UDim2.fromScale(1.2, 0)
-	card.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+	card.Position = UDim2.fromScale(1.15, 0)
+	card.BackgroundColor3 = Color3.fromRGB(18, 19, 24)
+	card.BackgroundTransparency = 0.04
 	card.ClipsDescendants = true
 	card.Parent = slot
 	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
 
 	local stroke = Instance.new("UIStroke")
-	stroke.Color = style[2]
-	stroke.Thickness = 1.5
+	stroke.Color = Color3.fromRGB(40, 44, 56)
+	stroke.Thickness = 1
 	stroke.Parent = card
 
-	local function text(content, y, height, size, color, font)
+	local accent = Instance.new("Frame")
+	accent.Position = UDim2.fromOffset(0, 10)
+	accent.Size = UDim2.new(0, 3, 1, -20)
+	accent.BackgroundColor3 = style[2]
+	accent.BorderSizePixel = 0
+	accent.Parent = card
+	Instance.new("UICorner", accent).CornerRadius = UDim.new(1, 0)
+
+	local function makeLabel(content, y, height, size, color, font)
 		local label = Instance.new("TextLabel")
 		label.BackgroundTransparency = 1
 		label.Position = UDim2.fromOffset(14, y)
@@ -188,32 +198,34 @@ local function Notify(kind, message, duration)
 		label.TextColor3 = color
 		label.Font = font
 		label.TextWrapped = true
+		label.TextTruncate = Enum.TextTruncate.AtEnd
 		label.TextXAlignment = Enum.TextXAlignment.Left
 		label.Parent = card
 	end
-	text(style[1], 7, 16, 13, style[2], Enum.Font.GothamBlack)
-	text(message, 25, 32, 13, Color3.new(1, 1, 1), Enum.Font.GothamMedium)
+
+	makeLabel(style[1], 7, 14, 11, style[2], Enum.Font.GothamBold)
+	makeLabel(message, 22, 26, 12, Color3.fromRGB(235, 238, 245), Enum.Font.GothamMedium)
 
 	local bar = Instance.new("Frame")
 	bar.AnchorPoint = Vector2.new(0, 1)
 	bar.Position = UDim2.fromScale(0, 1)
-	bar.Size = UDim2.new(1, 0, 0, 3)
+	bar.Size = UDim2.new(1, 0, 0, 2)
 	bar.BackgroundColor3 = style[2]
+	bar.BackgroundTransparency = 0.25
 	bar.BorderSizePixel = 0
 	bar.Parent = card
 
-	TweenService:Create(card, TweenInfo.new(0.35, Enum.EasingStyle.Back), { Position = UDim2.fromScale(0, 0) }):Play()
-	TweenService:Create(bar, TweenInfo.new(duration, Enum.EasingStyle.Linear), { Size = UDim2.new(0, 0, 0, 3) }):Play()
+	TweenService:Create(card, TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Position = UDim2.fromScale(0, 0) }):Play()
+	TweenService:Create(bar, TweenInfo.new(duration, Enum.EasingStyle.Linear), { Size = UDim2.new(0, 0, 0, 2) }):Play()
 	task.delay(duration, function()
 		if not card.Parent then return end
-		local out = TweenService:Create(card, TweenInfo.new(0.25), { Position = UDim2.fromScale(1.2, 0) })
+		local out = TweenService:Create(card, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Position = UDim2.fromScale(1.15, 0) })
 		out:Play()
 		out.Completed:Wait()
 		slot:Destroy()
 	end)
 end
 
--- prevents spam: only notifies the same key again after "cooldown" seconds
 local lastNotifyByKey = {}
 local function NotifyEvery(key, cooldown, kind, message, duration)
 	if os.clock() - (lastNotifyByKey[key] or 0) < cooldown then return end
@@ -246,7 +258,6 @@ local function GetRoot()
 	return char:FindFirstChild("HumanoidRootPart"), char, hum
 end
 
--- lists all tools (character + backpack)
 local function GetTools()
 	local tools = {}
 	local backpack = LocalPlayer:FindFirstChild("Backpack")
@@ -298,7 +309,6 @@ local function ResetQuest()
 	currentQuestKey, startedQuestKey = nil, nil
 end
 
--- only requests a new quest when the server notifies completion
 task.spawn(function()
 	local questEvent = Remotes:WaitForChild("QuestEvent", 10)
 	if questEvent then
@@ -338,6 +348,20 @@ local function StartQuest(quest)
 	end)
 end
 
+-- ================= SKILL CONFIG CACHE =================
+local skillConfigCache = setmetatable({}, { __mode = "k" })
+
+local function GetToolSkillConfig(tool)
+	local cached = skillConfigCache[tool]
+	if cached then return cached end
+	local setup = tool:FindFirstChild("SkillSetup")
+	if not setup or not setup:IsA("ModuleScript") then return nil end
+	local ok, config = pcall(require, setup)
+	if not ok or type(config) ~= "table" or type(config.Skills) ~= "table" then return nil end
+	skillConfigCache[tool] = config
+	return config
+end
+
 -- ================= COMBAT & HITBOX =================
 local originalHitboxes = setmetatable({}, { __mode = "k" })
 
@@ -358,6 +382,8 @@ local function ApplyHitbox(enemy)
 	end
 	part.CanCollide = false
 	part.Massless = true
+	part.CanTouch = true
+	part.CanQuery = true
 	part.Transparency = 0.7
 end
 
@@ -383,11 +409,9 @@ end
 
 local function FindMeleeTool()
 	local tools = GetTools()
-	-- 1. Explicit Melee tooltip/attribute
 	for _, tool in ipairs(tools) do
 		if IsMeleeTool(tool) then return tool end
 	end
-	-- 2. Known Melee fighting style names (prioritizing upgraded styles over Combat)
 	for _, meleeName in ipairs(MELEE_NAMES) do
 		local target = string.lower(meleeName)
 		for _, tool in ipairs(tools) do
@@ -396,11 +420,10 @@ local function FindMeleeTool()
 			end
 		end
 	end
-	-- 3. Fallback: any combat tool with a Remote that is not a Sword, Gun, or Fruit
 	for _, tool in ipairs(tools) do
 		local tip = string.lower(tool.ToolTip or "")
 		local lowerName = string.lower(tool.Name)
-		if tool:FindFirstChild("Remote") and not NON_MELEE_TOOLTIPS[tip] and not SWORD_SET[lowerName] then
+		if (tool:FindFirstChild("Remote") or tool:FindFirstChild("SkillSetup")) and not NON_MELEE_TOOLTIPS[tip] and not SWORD_SET[lowerName] then
 			return tool
 		end
 	end
@@ -433,25 +456,58 @@ local function EquipTool()
 	return nil
 end
 
+local function FindAttackRemote(tool)
+	if not tool then return nil end
+	for _, name in ipairs({ "Remote", "M1", "Attack", "Combat", "Melee", "Swing", "Hit", "BasicAttack" }) do
+		local obj = tool:FindFirstChild(name)
+		if obj and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
+			return obj
+		end
+	end
+	local config = GetToolSkillConfig(tool)
+	if config then
+		local r = config.M1Remote or config.AttackRemote or config.BasicRemote
+		if typeof(r) == "Instance" and (r:IsA("RemoteEvent") or r:IsA("RemoteFunction")) then
+			return r
+		end
+	end
+	return nil
+end
+
 local function Attack(tool)
-	local remote = tool and tool:FindFirstChild("Remote")
-	if not remote or not remote:IsA("RemoteEvent") then return end
+	if not tool then return end
 
 	if CONFIG.BypassAttackSpeed then
-		-- Clear local M1/attack cooldown attributes if present
-		for _, attr in ipairs({ "Cooldown_M1", "M1Cooldown", "AttackCooldown", "ComboCooldown" }) do
+		for _, attr in ipairs({ "Cooldown_M1", "M1Cooldown", "AttackCooldown", "ComboCooldown", "Cooldown" }) do
 			if tool:GetAttribute(attr) ~= nil then tool:SetAttribute(attr, nil) end
 		end
 		if LocalPlayer:GetAttribute("GlobalAttackBusy") ~= nil then
 			LocalPlayer:SetAttribute("GlobalAttackBusy", nil)
 		end
+		if LocalPlayer:GetAttribute("Attacking") ~= nil then
+			LocalPlayer:SetAttribute("Attacking", false)
+		end
+		tool.Enabled = true
 	else
 		if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
 	end
 
 	lastM1 = os.clock()
-	remote:FireServer(combo)
-	combo = combo % 5 + 1
+
+	-- Activates the tool natively (required for styles like Black Leg / Electric that use Tool.Activated)
+	pcall(tool.Activate, tool)
+
+	-- Also fires a direct M1 remote if exposed (like Combat)
+	local remote = FindAttackRemote(tool)
+	if remote then
+		if remote:IsA("RemoteEvent") then
+			remote:FireServer(combo)
+		elseif remote:IsA("RemoteFunction") then
+			task.spawn(pcall, remote.InvokeServer, remote, combo)
+		end
+	end
+
+	combo = combo % 4 + 1
 end
 
 local function FindEnemy(name, root)
@@ -565,7 +621,6 @@ local function ClearFruit()
 	fruitTarget, fruitTween, fruitBillboard = nil, nil, nil
 end
 
--- returns true while there is a fruit (farm pauses)
 local function AutoFruit(root)
 	if os.clock() - lastFruitCheck < 0.5 then return fruitTarget ~= nil end
 	lastFruitCheck = os.clock()
@@ -620,7 +675,6 @@ local function FindChest(root)
 	if not folder then return nil end
 	local best, bestDist = nil, math.huge
 	for _, part in ipairs(folder:GetDescendants()) do
-		-- ignores invisible parts (already collected chests) and recently visited ones
 		if part:IsA("BasePart") and part.Transparency < 1 and (chestVisited[part] or 0) <= os.clock() then
 			local dist = (root.Position - part.Position).Magnitude
 			if dist < bestDist then best, bestDist = part, dist end
@@ -629,7 +683,6 @@ local function FindChest(root)
 	return best
 end
 
--- returns true while there is a chest to grab (farm pauses)
 local function AutoChest(root)
 	if chestTarget and (not chestTarget:IsDescendantOf(workspace) or os.clock() - chestArrived >= CONFIG.ChestDelay) then
 		chestVisited[chestTarget] = os.clock() + CONFIG.ChestIgnoreTime
@@ -673,7 +726,6 @@ local function AutoStats()
 
 	local remote = Remotes:FindFirstChild("RequestAddStat")
 	if not remote then return end
-	-- splits points evenly across selected stats
 	local share = math.floor(points / #selected)
 	local extra = points % #selected
 	for i, name in ipairs(selected) do
@@ -749,7 +801,7 @@ local function RedeemCodes()
 			elseif ok and reason ~= "ALREADY_REDEEMED" then
 				Notify("info", code .. ": " .. tostring(reason), 3)
 			end
-			task.wait(1.2) -- server has a 1s cooldown
+			task.wait(1.2)
 		end
 		Notify("shop", ("Codes finished (%d new)"):format(redeemed), 4)
 		codesRunning = false
@@ -822,7 +874,6 @@ local function EnablePvP()
 	local remote = Remotes:FindFirstChild("COMBAT")
 	if not remote then return end
 	task.spawn(function()
-		-- "DisablePvp" disables PvPOff, which turns PvP ON
 		local ok, accepted = pcall(remote.InvokeServer, remote, "DisablePvp")
 		if ok and accepted then Notify("bounty", "Enabling PvP...") end
 	end)
@@ -830,21 +881,8 @@ end
 
 -- ================= AUTO SKILLS (all tools via each skill's Remote) =================
 local skillsBusy = false
-local skillConfigCache = setmetatable({}, { __mode = "k" }) -- [tool] = SkillSetup config
-local skillNextUse = setmetatable({}, { __mode = "k" }) -- [tool] = { [key] = os.clock() ready }
+local skillNextUse = setmetatable({}, { __mode = "k" })
 
-local function GetToolSkillConfig(tool)
-	local cached = skillConfigCache[tool]
-	if cached then return cached end
-	local setup = tool:FindFirstChild("SkillSetup")
-	if not setup or not setup:IsA("ModuleScript") then return nil end
-	local ok, config = pcall(require, setup)
-	if not ok or type(config) ~= "table" or type(config.Skills) ~= "table" then return nil end
-	skillConfigCache[tool] = config
-	return config
-end
-
--- skips skills that depend on SkillController movement/transformation logic
 local function SkillSupported(data)
 	if type(data) ~= "table" then return false end
 	if data.Flight or data.SuperhumanDash or data.DragonTalonDash or data.DashDragon then return false end
@@ -903,7 +941,6 @@ local function GetAimInfo(root, char, targetRoot)
 	return dir.Unit, handPos, aim
 end
 
--- fires a skill via its Remote (mimics what SkillController sends)
 local function FireSkill(tool, key, data, targetPlayer)
 	local remote = GetSkillRemote(tool, data)
 	local root, char = GetRoot()
@@ -948,7 +985,6 @@ local function FireSkill(tool, key, data, targetPlayer)
 	task.wait(math.clamp(actionTime, 0.15, 1.5))
 end
 
--- iterates through all tools: equips, aims at target, and fires ready skills
 local function UseSkills()
 	if skillsBusy then return end
 	skillsBusy = true
@@ -981,7 +1017,6 @@ local function UseSkills()
 	end)
 end
 
--- returns true while there is a target (farm pauses)
 local function AutoBounty(root)
 	if LocalPlayer:GetAttribute("PvPOff") == true then
 		NotifyEvery("pvpoff", 20, "bounty", "PvP is off, waiting to enable", 3)
@@ -1013,7 +1048,6 @@ local function AutoBounty(root)
 	root.CFrame = CFrame.lookAt(position, targetRoot.Position)
 	root.AssemblyLinearVelocity = Vector3.zero
 
-	-- skills from all tools; M1 is paused while using skills
 	if CONFIG.AutoSkills and not skillsBusy then UseSkills() end
 	if not skillsBusy then Attack(EquipTool()) end
 	return true
@@ -1022,7 +1056,6 @@ end
 -- ================= FLEE ON LOW HEALTH =================
 local fleeing, fleePos, fleeReturn = false, nil, nil
 
--- returns true while fleeing (rest of loop pauses)
 local function HandleFlee(root, hum)
 	if not hum or hum.MaxHealth <= 0 then return false end
 	local ratio = hum.Health / hum.MaxHealth
@@ -1060,7 +1093,6 @@ end)
 -- ================= AUTO BUY SWORDS =================
 local swordOwned, swordBusy, lastSword = {}, false, 0
 
--- buys one at a time, from cheapest to most expensive
 local function AutoSwords()
 	if swordBusy or os.clock() - lastSword < 3 then return end
 	lastSword = os.clock()
@@ -1091,7 +1123,6 @@ end
 local abilityBusy, lastAbility, lastKenBuy = false, 0, 0
 local lastBuso, lastKen, kenPausedUntil = 0, 0, 0
 
--- buys Geppo / Buso / FlashStep (one at a time, cheapest first)
 local function AutoAbilities()
 	if abilityBusy or os.clock() - lastAbility < 3 then return end
 	lastAbility = os.clock()
@@ -1122,7 +1153,6 @@ local function AutoAbilities()
 	end
 end
 
--- buys Ken (Observation): level 300 + Saber Expert defeated + 750k
 local function AutoKenBuy()
 	if os.clock() - lastKenBuy < 5 then return end
 	lastKenBuy = os.clock()
@@ -1147,7 +1177,6 @@ local function AutoKenBuy()
 	end)
 end
 
--- enables Buso whenever it is off
 local function AutoBuso()
 	if os.clock() - lastBuso < 1.5 then return end
 	local has = LocalPlayer:FindFirstChild("HasBuso")
@@ -1160,7 +1189,6 @@ local function AutoBuso()
 	if remote then remote:FireServer() end
 end
 
--- enables Ken whenever it is off (respects break cooldown and raid restriction)
 task.spawn(function()
 	local remote = Remotes:WaitForChild("DisableKen", 10)
 	if remote then
@@ -1186,7 +1214,6 @@ local function AutoKen()
 	if remote then remote:FireServer("Ken", true) end
 end
 
--- formatted text with all Haki info
 local function GetHakiText()
 	local function val(name) local v = LocalPlayer:FindFirstChild(name); return v and v.Value or nil end
 	local function yes(v) return v and "YES" or "NO" end
@@ -1205,27 +1232,26 @@ local function GetHakiText()
 
 	local kenExp = val("InstinctExp") or 0
 	return table.concat({
-		"== BUSO ==",
-		("Haki Exp: %s%s"):format(Fmt(exp), nextExp and (" / " .. Fmt(nextExp)) or " (MAX)"),
-		("Unlocked stage: %d/5 | Visual: %s"):format(stage, visualText),
-		("Buso active: %s | Color: %s"):format(yes(val("Buso")), (color and color ~= "") and tostring(color) or "none"),
-		("Resistance: %d%%"):format(math.floor((1 - (val("BusoResistance") or 1)) * 100 + 0.5)),
+		"BUSO",
+		("  Haki Exp: %s%s"):format(Fmt(exp), nextExp and (" / " .. Fmt(nextExp)) or " (MAX)"),
+		("  Unlocked stage: %d/5  |  Visual: %s"):format(stage, visualText),
+		("  Active: %s  |  Color: %s"):format(yes(val("Buso")), (color and color ~= "") and tostring(color) or "none"),
+		("  Resistance: %d%%"):format(math.floor((1 - (val("BusoResistance") or 1)) * 100 + 0.5)),
 		"",
-		"== ABILITIES ==",
-		("Geppo: %s | Buso: %s | FlashStep: %s"):format(yes(val("HasGeppo")), yes(val("HasBuso")), yes(val("HasFlashStep"))),
+		"ABILITIES",
+		("  Geppo: %s  |  Buso: %s  |  FlashStep: %s"):format(yes(val("HasGeppo")), yes(val("HasBuso")), yes(val("HasFlashStep"))),
 		"",
-		"== KEN (OBSERVATION) ==",
-		("Purchased: %s | Active: %s"):format(yes(LocalPlayer:GetAttribute("KenUnlocked")), yes(LocalPlayer:GetAttribute("KenActive"))),
-		("Saber Expert defeated: %s"):format(yes(LocalPlayer:GetAttribute("KilledSaberExpert"))),
-		("Ken Exp: %s / 5,000"):format(Fmt(kenExp)),
-		("Dodges: %s / %s"):format(tostring(val("InstinctDodges") or 0), tostring(val("InstinctMaxDodges") or 0)),
-		("Vision range: %d studs"):format(math.floor(val("VisionRadius") or 0)),
+		"KEN (OBSERVATION)",
+		("  Purchased: %s  |  Active: %s"):format(yes(LocalPlayer:GetAttribute("KenUnlocked")), yes(LocalPlayer:GetAttribute("KenActive"))),
+		("  Saber Expert defeated: %s"):format(yes(LocalPlayer:GetAttribute("KilledSaberExpert"))),
+		("  Ken Exp: %s / 5,000"):format(Fmt(kenExp)),
+		("  Dodges: %s / %s"):format(tostring(val("InstinctDodges") or 0), tostring(val("InstinctMaxDodges") or 0)),
+		("  Vision range: %d studs"):format(math.floor(val("VisionRadius") or 0)),
 		"",
-		("Race: %s | Beli: $%s"):format(race and race.Value or "?", Fmt(GetBeli())),
+		("Race: %s  |  Beli: $%s"):format(race and race.Value or "?", Fmt(GetBeli())),
 	}, "\n")
 end
 
--- watches a player value even if it does not exist yet
 local function WatchValue(name, callback)
 	task.spawn(function()
 		local obj = LocalPlayer:WaitForChild(name, 60)
@@ -1233,7 +1259,6 @@ local function WatchValue(name, callback)
 	end)
 end
 
--- status notifications (Buso, Ken, abilities, Haki Exp)
 WatchValue("Buso", function(v)
 	v.Changed:Connect(function(on)
 		Notify("haki", on and "Buso enabled" or "Buso disabled", 2)
@@ -1301,7 +1326,6 @@ local function SkillActive()
 		or LocalPlayer:GetAttribute("CurrentSkill") ~= nil
 end
 
--- ----- no cooldown: clears Cooldown_<key> attributes read by SkillController
 local function ClearCooldowns()
 	for _, tool in ipairs(GetTools()) do
 		for name in pairs(tool:GetAttributes()) do
@@ -1312,7 +1336,6 @@ local function ClearCooldowns()
 	end
 end
 
--- ----- local mastery: modifies the tool's Mastery value (unlocks skills and shows in menu)
 local function ApplyMastery()
 	local value = CONFIG.MasteryValue
 	for _, tool in ipairs(GetTools()) do
@@ -1332,7 +1355,6 @@ local function RestoreMastery()
 	table.clear(originalMastery)
 end
 
--- ----- aimbot
 local function IsAimable(player, root)
 	if player == LocalPlayer or player.Parent ~= Players then return false end
 	if player:GetAttribute("PvPOff") == true then return false end
@@ -1346,7 +1368,6 @@ local function IsAimable(player, root)
 end
 
 local function FindAimTarget(root)
-	-- prioritizes the Auto Bounty target
 	if bountyTarget and IsAimable(bountyTarget, root) then return bountyTarget end
 	local best, bestDist = nil, math.huge
 	for _, player in ipairs(Players:GetPlayers()) do
@@ -1358,7 +1379,6 @@ local function FindAimTarget(root)
 	return best
 end
 
--- with "GreenShiftLock" enabled, SkillController aims at the center of the camera
 local function SetShiftLock(on)
 	if on then
 		if not shiftLockForced then
@@ -1504,7 +1524,6 @@ for _, attribute in ipairs({ "Bounty", "Honor" }) do
 	end)
 end
 
--- Beli gained (notifies on significant gains)
 task.spawn(function()
 	local previous = GetBeli()
 	while true do
@@ -1523,7 +1542,6 @@ RunService.Heartbeat:Connect(function()
 	if now - lastUpdate >= CONFIG.UpdateDelay then
 		lastUpdate = now
 
-		-- runs even with farm disabled
 		if CONFIG.AutoStats then AutoStats() end
 		if CONFIG.AutoSpin then AutoSpin() end
 		if CONFIG.AutoStyles then AutoStyles() end
@@ -1534,7 +1552,6 @@ RunService.Heartbeat:Connect(function()
 
 		if CONFIG.AutoAbilities then AutoAbilities() end
 		if CONFIG.AutoKenBuy then AutoKenBuy() end
-		-- Buso turns on automatically when Farm or Bounty are active
 		if CONFIG.AutoBuso or CONFIG.Enabled or CONFIG.AutoBounty then AutoBuso() end
 		if CONFIG.AutoKen then AutoKen() end
 		if CONFIG.NoCooldown then ClearCooldowns() end
@@ -1552,8 +1569,23 @@ RunService.Heartbeat:Connect(function()
 	if CONFIG.Enabled then Farm(root) end
 end)
 
--- ================= INTERFACE =================
-local GREEN, GRAY, BLUE, ORANGE = Color3.fromRGB(40, 170, 40), Color3.fromRGB(60, 60, 60), Color3.fromRGB(40, 100, 200), Color3.fromRGB(200, 140, 40)
+-- ================= MODERN MINIMALIST INTERFACE =================
+local THEME = {
+	Bg = Color3.fromRGB(16, 17, 21),
+	Sidebar = Color3.fromRGB(19, 20, 26),
+	Card = Color3.fromRGB(24, 26, 33),
+	CardHover = Color3.fromRGB(30, 33, 42),
+	InputBg = Color3.fromRGB(15, 16, 20),
+	Border = Color3.fromRGB(38, 41, 52),
+	BorderFocus = Color3.fromRGB(88, 125, 255),
+	Accent = Color3.fromRGB(88, 125, 255),
+	Success = Color3.fromRGB(52, 211, 153),
+	SwitchOff = Color3.fromRGB(48, 52, 66),
+	Warn = Color3.fromRGB(245, 158, 11),
+	Danger = Color3.fromRGB(239, 68, 68),
+	Text = Color3.fromRGB(240, 242, 248),
+	Muted = Color3.fromRGB(142, 149, 168),
+}
 
 local old = PlayerGui:FindFirstChild("AutoFarmMenu")
 if old then old:Destroy() end
@@ -1561,116 +1593,398 @@ if old then old:Destroy() end
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "AutoFarmMenu"
 ScreenGui.ResetOnSpawn = false
+ScreenGui.DisplayOrder = 40
 ScreenGui.Parent = PlayerGui
 
-local function New(className, parent, props)
+local function Tween(obj, duration, props)
+	local t = TweenService:Create(obj, TweenInfo.new(duration, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props)
+	t:Play()
+	return t
+end
+
+local function Create(className, parent, props)
 	local obj = Instance.new(className)
 	for k, v in pairs(props) do obj[k] = v end
 	obj.Parent = parent
-	if obj:IsA("GuiButton") or obj:IsA("TextBox") or className == "Frame" then
-		Instance.new("UICorner", obj).CornerRadius = UDim.new(0, 6)
-	end
 	return obj
+end
+
+local function AddCorner(obj, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 8)
+	c.Parent = obj
+	return c
+end
+
+local function AddStroke(obj, color, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color = color or THEME.Border
+	s.Thickness = thickness or 1
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
 end
 
 local function MakeDraggable(handle, target)
 	local dragInput, dragStart, startPos
+	local dragged = false
 	handle.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragInput, dragStart, startPos = input, input.Position, target.Position
+			dragged = false
 			input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then dragInput = nil end
 			end)
 		end
 	end)
-	game:GetService("UserInputService").InputChanged:Connect(function(input)
+	UserInputService.InputChanged:Connect(function(input)
 		if dragInput and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseMovement) then
 			local delta = input.Position - dragStart
+			if delta.Magnitude > 5 then dragged = true end
 			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
 	end)
+	return function() return dragged end
 end
 
-local OpenButton = New("TextButton", ScreenGui, {
-	Size = UDim2.fromOffset(60, 60), Position = UDim2.fromOffset(20, 100), Text = "AF",
-	BackgroundColor3 = Color3.fromRGB(30, 30, 30), TextColor3 = Color3.new(1, 1, 1),
-	Font = Enum.Font.GothamBold, TextSize = 20,
+local OpenButton = Create("TextButton", ScreenGui, {
+	Size = UDim2.fromOffset(44, 44),
+	Position = UDim2.fromOffset(20, 100),
+	Text = "NA",
+	BackgroundColor3 = THEME.Bg,
+	BackgroundTransparency = 0.05,
+	TextColor3 = THEME.Text,
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+	AutoButtonColor = false,
+})
+AddCorner(OpenButton, 22)
+local openStroke = AddStroke(OpenButton, THEME.Border, 1.2)
+local openDot = Create("Frame", OpenButton, {
+	Size = UDim2.fromOffset(6, 6),
+	Position = UDim2.new(1, -11, 0, 7),
+	BackgroundColor3 = THEME.Accent,
+	BorderSizePixel = 0,
+})
+AddCorner(openDot, 3)
+
+OpenButton.MouseEnter:Connect(function()
+	Tween(OpenButton, 0.15, { BackgroundColor3 = THEME.CardHover })
+	Tween(openStroke, 0.15, { Color = THEME.Accent })
+end)
+OpenButton.MouseLeave:Connect(function()
+	Tween(OpenButton, 0.15, { BackgroundColor3 = THEME.Bg })
+	Tween(openStroke, 0.15, { Color = THEME.Border })
+end)
+
+local Main = Create("Frame", ScreenGui, {
+	Size = UDim2.new(0, 560, 0, 390),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	BackgroundColor3 = THEME.Bg,
+	BackgroundTransparency = 0.02,
+	Visible = false,
+	Active = true,
+	ClipsDescendants = true,
+})
+AddCorner(Main, 12)
+AddStroke(Main, THEME.Border, 1)
+Create("UISizeConstraint", Main, {
+	MaxSize = Vector2.new(620, 440),
+	MinSize = Vector2.new(360, 280),
 })
 
-local Main = New("Frame", ScreenGui, {
-	Size = UDim2.new(0, 480, 0.75, 0), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-	BackgroundColor3 = Color3.fromRGB(25, 25, 25), Visible = false, Active = true,
+local Header = Create("Frame", Main, {
+	Size = UDim2.new(1, 0, 0, 44),
+	BackgroundTransparency = 1,
+	Active = true,
+})
+Create("Frame", Main, {
+	Position = UDim2.fromOffset(0, 44),
+	Size = UDim2.new(1, 0, 0, 1),
+	BackgroundColor3 = THEME.Border,
+	BorderSizePixel = 0,
 })
 
-local Title = New("TextLabel", Main, {
-	Size = UDim2.new(1, 0, 0, 40), Text = "MASTER KEY - HUB (VERSION #1)", BackgroundColor3 = Color3.fromRGB(35, 35, 35),
-	TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 16, Active = true,
+local StatusDot = Create("Frame", Header, {
+	Position = UDim2.fromOffset(16, 19),
+	Size = UDim2.fromOffset(6, 6),
+	BackgroundColor3 = THEME.Success,
+	BorderSizePixel = 0,
 })
-local Close = New("TextButton", Main, {
-	Size = UDim2.fromOffset(40, 40), Position = UDim2.new(1, -40, 0, 0), Text = "X", BackgroundTransparency = 1,
-	TextColor3 = Color3.fromRGB(255, 80, 80), Font = Enum.Font.GothamBold, TextSize = 16,
+AddCorner(StatusDot, 3)
+
+Create("TextLabel", Header, {
+	Position = UDim2.fromOffset(30, 0),
+	Size = UDim2.new(0, 200, 1, 0),
+	BackgroundTransparency = 1,
+	Text = "NA CHEAT",
+	TextColor3 = THEME.Text,
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+	TextXAlignment = Enum.TextXAlignment.Left,
 })
 
-local Sidebar = New("ScrollingFrame", Main, {
-	Size = UDim2.new(0, 120, 1, -48), Position = UDim2.fromOffset(6, 44), BackgroundTransparency = 1,
-	BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+local HubBadge = Create("TextLabel", Header, {
+	Position = UDim2.fromOffset(106, 13),
+	Size = UDim2.fromOffset(38, 18),
+	BackgroundColor3 = THEME.Card,
+	Text = "HUB",
+	TextColor3 = THEME.Accent,
+	Font = Enum.Font.GothamBold,
+	TextSize = 10,
 })
-New("UIListLayout", Sidebar, { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder })
+AddCorner(HubBadge, 5)
+AddStroke(HubBadge, THEME.Border, 1)
+
+local Close = Create("TextButton", Header, {
+	Size = UDim2.fromOffset(28, 28),
+	Position = UDim2.new(1, -36, 0, 8),
+	Text = "×",
+	BackgroundColor3 = THEME.Card,
+	BackgroundTransparency = 1,
+	TextColor3 = THEME.Muted,
+	Font = Enum.Font.GothamMedium,
+	TextSize = 18,
+	AutoButtonColor = false,
+})
+AddCorner(Close, 6)
+Close.MouseEnter:Connect(function()
+	Tween(Close, 0.12, { BackgroundTransparency = 0, TextColor3 = THEME.Danger })
+end)
+Close.MouseLeave:Connect(function()
+	Tween(Close, 0.12, { BackgroundTransparency = 1, TextColor3 = THEME.Muted })
+end)
+
+local Sidebar = Create("ScrollingFrame", Main, {
+	Size = UDim2.new(0, 134, 1, -45),
+	Position = UDim2.fromOffset(0, 45),
+	BackgroundColor3 = THEME.Sidebar,
+	BackgroundTransparency = 0.3,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 2,
+	ScrollBarImageColor3 = THEME.Border,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+})
+Create("UIPadding", Sidebar, {
+	PaddingTop = UDim.new(0, 8),
+	PaddingBottom = UDim.new(0, 8),
+	PaddingLeft = UDim.new(0, 8),
+	PaddingRight = UDim.new(0, 8),
+})
+Create("UIListLayout", Sidebar, { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder })
+
+Create("Frame", Main, {
+	Position = UDim2.fromOffset(134, 45),
+	Size = UDim2.new(0, 1, 1, -45),
+	BackgroundColor3 = THEME.Border,
+	BorderSizePixel = 0,
+})
+
+local ContentHolder = Create("Frame", Main, {
+	Position = UDim2.fromOffset(135, 45),
+	Size = UDim2.new(1, -135, 1, -45),
+	BackgroundTransparency = 1,
+})
 
 local Body, order = nil, 0
 local pages = {}
+local activePage = nil
 
 local function SelectPage(name)
+	activePage = name
 	for pageName, page in pairs(pages) do
-		page.Frame.Visible = pageName == name
-		page.Button.BackgroundColor3 = pageName == name and BLUE or Color3.fromRGB(35, 35, 35)
+		local selected = pageName == name
+		page.Frame.Visible = selected
+		Tween(page.Button, 0.15, {
+			BackgroundTransparency = selected and 0 or 1,
+			TextColor3 = selected and THEME.Text or THEME.Muted,
+		})
+		Tween(page.Indicator, 0.15, {
+			BackgroundTransparency = selected and 0 or 1,
+			Size = selected and UDim2.fromOffset(3, 14) or UDim2.fromOffset(3, 0),
+		})
 	end
 end
 
--- creates a tab; subsequent Row/Toggle calls go into it
 local function Page(name)
 	local count = #Sidebar:GetChildren()
-	local button = New("TextButton", Sidebar, {
-		Size = UDim2.new(1, -6, 0, 32), LayoutOrder = count, Text = name, BorderSizePixel = 0,
-		BackgroundColor3 = Color3.fromRGB(35, 35, 35), TextColor3 = Color3.new(1, 1, 1),
-		Font = Enum.Font.GothamBold, TextSize = 12,
+	local button = Create("TextButton", Sidebar, {
+		Size = UDim2.new(1, 0, 0, 30),
+		LayoutOrder = count,
+		Text = "   " .. name,
+		BorderSizePixel = 0,
+		BackgroundColor3 = THEME.Card,
+		BackgroundTransparency = 1,
+		TextColor3 = THEME.Muted,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		AutoButtonColor = false,
 	})
-	Body = New("ScrollingFrame", Main, {
-		Size = UDim2.new(1, -138, 1, -48), Position = UDim2.fromOffset(132, 44), BackgroundTransparency = 1,
-		BorderSizePixel = 0, ScrollBarThickness = 5, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	AddCorner(button, 7)
+
+	local indicator = Create("Frame", button, {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 4, 0.5, 0),
+		Size = UDim2.fromOffset(3, 0),
+		BackgroundColor3 = THEME.Accent,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+	})
+	AddCorner(indicator, 2)
+
+	button.MouseEnter:Connect(function()
+		if activePage ~= name then
+			Tween(button, 0.12, { TextColor3 = THEME.Text })
+		end
+	end)
+	button.MouseLeave:Connect(function()
+		if activePage ~= name then
+			Tween(button, 0.12, { TextColor3 = THEME.Muted })
+		end
+	end)
+
+	Body = Create("ScrollingFrame", ContentHolder, {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = THEME.Border,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
 		Visible = false,
 	})
-	New("UIListLayout", Body, { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder })
-	pages[name] = { Frame = Body, Button = button }
+	Create("UIPadding", Body, {
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 12),
+	})
+	Create("UIListLayout", Body, { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder })
+
+	pages[name] = { Frame = Body, Button = button, Indicator = indicator }
 	button.Activated:Connect(function() SelectPage(name) end)
 end
 
-local function Row(className, height, props)
+local function Section(title)
 	order += 1
-	local base = {
-		Size = UDim2.new(1, -8, 0, height), LayoutOrder = order, BackgroundColor3 = GRAY, BorderSizePixel = 0,
-		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 12,
-	}
-	for k, v in pairs(props) do base[k] = v end
-	return New(className, Body, base)
+	return Create("TextLabel", Body, {
+		Size = UDim2.new(1, 0, 0, 18),
+		LayoutOrder = order,
+		BackgroundTransparency = 1,
+		Text = string.upper(title),
+		TextColor3 = THEME.Muted,
+		Font = Enum.Font.GothamBold,
+		TextSize = 10,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
 end
 
--- every toggle notifies when turned on/off
+local function Card(height)
+	order += 1
+	local frame = Create("Frame", Body, {
+		Size = UDim2.new(1, 0, 0, height),
+		LayoutOrder = order,
+		BackgroundColor3 = THEME.Card,
+		BorderSizePixel = 0,
+	})
+	AddCorner(frame, 8)
+	AddStroke(frame, THEME.Border, 1)
+	return frame
+end
+
+local function ActionButton(label, accentColor, onClick)
+	order += 1
+	local bg = accentColor or THEME.Card
+	local btn = Create("TextButton", Body, {
+		Size = UDim2.new(1, 0, 0, 34),
+		LayoutOrder = order,
+		BackgroundColor3 = bg,
+		BorderSizePixel = 0,
+		Text = label,
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		AutoButtonColor = false,
+	})
+	AddCorner(btn, 8)
+	if not accentColor then AddStroke(btn, THEME.Border, 1) end
+	btn.MouseEnter:Connect(function()
+		Tween(btn, 0.12, { BackgroundTransparency = accentColor and 0.15 or 0, BackgroundColor3 = accentColor or THEME.CardHover })
+	end)
+	btn.MouseLeave:Connect(function()
+		Tween(btn, 0.12, { BackgroundTransparency = 0, BackgroundColor3 = accentColor or THEME.Card })
+	end)
+	if onClick then btn.Activated:Connect(onClick) end
+	return btn
+end
+
 local function Toggle(label, getter, setter)
-	local button = Row("TextButton", 30, { Text = "" })
 	local cleanLabel = label:gsub("^%s+", "")
-	local function refresh()
-		button.Text = label .. ": " .. (getter() and "ON" or "OFF")
-		button.BackgroundColor3 = getter() and GREEN or GRAY
+	local card = Card(36)
+
+	local hit = Create("TextButton", card, {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = "",
+		AutoButtonColor = false,
+	})
+
+	Create("TextLabel", card, {
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -64, 1, 0),
+		BackgroundTransparency = 1,
+		Text = cleanLabel,
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+
+	local track = Create("Frame", card, {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0),
+		Size = UDim2.fromOffset(34, 18),
+		BackgroundColor3 = THEME.SwitchOff,
+		BorderSizePixel = 0,
+	})
+	AddCorner(track, 9)
+
+	local knob = Create("Frame", track, {
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 2, 0.5, 0),
+		Size = UDim2.fromOffset(14, 14),
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BorderSizePixel = 0,
+	})
+	AddCorner(knob, 7)
+
+	local function refresh(animate)
+		local on = getter()
+		local targetColor = on and THEME.Success or THEME.SwitchOff
+		local targetPos = on and UDim2.new(1, -16, 0.5, 0) or UDim2.new(0, 2, 0.5, 0)
+		if animate then
+			Tween(track, 0.16, { BackgroundColor3 = targetColor })
+			Tween(knob, 0.16, { Position = targetPos })
+		else
+			track.BackgroundColor3 = targetColor
+			knob.Position = targetPos
+		end
 	end
-	button.Activated:Connect(function()
+
+	hit.MouseEnter:Connect(function() Tween(card, 0.12, { BackgroundColor3 = THEME.CardHover }) end)
+	hit.MouseLeave:Connect(function() Tween(card, 0.12, { BackgroundColor3 = THEME.Card }) end)
+	hit.Activated:Connect(function()
 		setter(not getter())
-		refresh()
+		refresh(true)
 		local on = getter()
 		Notify(on and "on" or "off", cleanLabel, 2)
 	end)
-	refresh()
-	return button
+	refresh(false)
+	return card
 end
 
 local function ConfigToggle(label, key, onChange)
@@ -1680,47 +1994,146 @@ local function ConfigToggle(label, key, onChange)
 	end)
 end
 
-Page("Main")
-local Status = Row("TextLabel", 100, { Text = "", Font = Enum.Font.Gotham })
+local function InputRow(label, initialText, placeholder, onCommit)
+	local card = Card(36)
+	Create("TextLabel", card, {
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -162, 1, 0),
+		BackgroundTransparency = 1,
+		Text = label,
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
 
+	local box = Create("TextBox", card, {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.fromOffset(140, 24),
+		BackgroundColor3 = THEME.InputBg,
+		Text = initialText or "",
+		PlaceholderText = placeholder or "",
+		PlaceholderColor3 = THEME.Muted,
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.Gotham,
+		TextSize = 11,
+		ClearTextOnFocus = false,
+	})
+	AddCorner(box, 6)
+	local boxStroke = AddStroke(box, THEME.Border, 1)
+
+	box.Focused:Connect(function() Tween(boxStroke, 0.12, { Color = THEME.BorderFocus }) end)
+	box.FocusLost:Connect(function()
+		Tween(boxStroke, 0.12, { Color = THEME.Border })
+		if onCommit then onCommit(box) end
+	end)
+	return box
+end
+
+-- ================= PAGES =================
+Page("Main")
+Section("Overview")
+local StatusCard = Card(132)
+Create("UIPadding", StatusCard, {
+	PaddingTop = UDim.new(0, 10),
+	PaddingBottom = UDim.new(0, 10),
+	PaddingLeft = UDim.new(0, 12),
+	PaddingRight = UDim.new(0, 12),
+})
+Create("UIListLayout", StatusCard, { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder })
+
+local function MakeStatRow(titleText)
+	local row = Create("Frame", StatusCard, {
+		Size = UDim2.new(1, 0, 0, 18),
+		BackgroundTransparency = 1,
+	})
+	Create("TextLabel", row, {
+		Size = UDim2.fromScale(0.38, 1),
+		BackgroundTransparency = 1,
+		Text = titleText,
+		TextColor3 = THEME.Muted,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	return Create("TextLabel", row, {
+		Position = UDim2.fromScale(0.38, 0),
+		Size = UDim2.fromScale(0.62, 1),
+		BackgroundTransparency = 1,
+		Text = "—",
+		TextColor3 = THEME.Text,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+end
+
+local StatLevel = MakeStatRow("Level")
+local StatQuest = MakeStatRow("Current Quest")
+local StatEnemy = MakeStatRow("Target Enemy")
+local StatPoints = MakeStatRow("Free Stat Points")
+local StatSpin = MakeStatRow("Fruit Spin")
 
 Page("Auto Farm")
-ConfigToggle("Farm", "Enabled", function(on)
+Section("Automation")
+ConfigToggle("Auto Farm", "Enabled", function(on)
 	ResetQuest()
 	if not on then
 		StopPatrol()
 		RestoreHitboxes()
 	end
 end)
-
 ConfigToggle("Auto Equip Melee", "AutoMelee")
 ConfigToggle("Bypass Attack Speed", "BypassAttackSpeed")
+InputRow("Farm Height (studs)", tostring(CONFIG.FarmHeight), "1 - 20", function(box)
+	local n = tonumber(box.Text)
+	if n and n >= 1 and n <= 20 then
+		CONFIG.FarmHeight = n
+		Notify("farm", "Farm height set: " .. n, 3)
+	else
+		Notify("info", "Use a value between 1 and 20", 3)
+	end
+	box.Text = tostring(CONFIG.FarmHeight)
+end)
+
+Section("Hitbox")
 ConfigToggle("Expand NPC Hitbox", "ExpandHitbox", function(on)
 	if not on then RestoreHitboxes() end
 end)
-
-local HitboxBox = Row("TextBox", 30, { Text = tostring(CONFIG.HitboxSize), PlaceholderText = "Hitbox Size (studs)", ClearTextOnFocus = false })
-HitboxBox.FocusLost:Connect(function()
-	local n = tonumber(HitboxBox.Text)
+InputRow("Hitbox Size (studs)", tostring(CONFIG.HitboxSize), "2 - 500", function(box)
+	local n = tonumber(box.Text)
 	if n and n >= 2 and n <= 500 then
 		CONFIG.HitboxSize = n
 		Notify("farm", "Hitbox size set: " .. n, 3)
 	else
 		Notify("info", "Use a value between 2 and 500", 3)
 	end
-	HitboxBox.Text = tostring(CONFIG.HitboxSize)
+	box.Text = tostring(CONFIG.HitboxSize)
 end)
 
-local ModeButton = Row("TextButton", 30, { Text = "Mode: AUTO (best quest)", BackgroundColor3 = BLUE })
-
+Section("Quests & Tool")
+local ModeButton = ActionButton("Mode: AUTO (best quest)", THEME.Accent)
 ConfigToggle("Ignore Bosses", "IgnoreBossQuests", ResetQuest)
 
 order += 1
-local QuestScroll = New("ScrollingFrame", Body, {
-	Size = UDim2.new(1, -8, 0, 130), LayoutOrder = order, BackgroundColor3 = Color3.fromRGB(35, 35, 35),
-	BorderSizePixel = 0, ScrollBarThickness = 5, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+local QuestScroll = Create("ScrollingFrame", Body, {
+	Size = UDim2.new(1, 0, 0, 130),
+	LayoutOrder = order,
+	BackgroundColor3 = THEME.InputBg,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 3,
+	ScrollBarImageColor3 = THEME.Border,
+	CanvasSize = UDim2.new(),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	Visible = false,
 })
-New("UIListLayout", QuestScroll, { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder })
+AddCorner(QuestScroll, 8)
+AddStroke(QuestScroll, THEME.Border, 1)
+Create("UIPadding", QuestScroll, { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) })
+Create("UIListLayout", QuestScroll, { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder })
 
 local function RefreshQuestList()
 	for _, child in ipairs(QuestScroll:GetChildren()) do
@@ -1729,13 +2142,18 @@ local function RefreshQuestList()
 	local level = GetValue("Level", 1)
 	for i, q in ipairs(GetQuestList()) do
 		local unlocked = level >= q.LevelReq
-		local button = New("TextButton", QuestScroll, {
-			Size = UDim2.new(1, -8, 0, 26), LayoutOrder = i, BorderSizePixel = 0, Font = Enum.Font.Gotham, TextSize = 11,
+		local button = Create("TextButton", QuestScroll, {
+			Size = UDim2.new(1, -4, 0, 26),
+			LayoutOrder = i,
+			BorderSizePixel = 0,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 11,
 			TextXAlignment = Enum.TextXAlignment.Left,
-			BackgroundColor3 = q.IsBoss and Color3.fromRGB(80, 40, 40) or Color3.fromRGB(50, 50, 50),
-			TextColor3 = unlocked and Color3.new(1, 1, 1) or Color3.fromRGB(150, 150, 150),
+			BackgroundColor3 = q.IsBoss and Color3.fromRGB(52, 28, 34) or THEME.Card,
+			TextColor3 = unlocked and THEME.Text or THEME.Muted,
 			Text = ("  %s (Lv %d) - %s x%d%s"):format(q.Group, q.LevelReq, q.Enemy, q.Count, unlocked and "" or " [LOCK]"),
 		})
+		AddCorner(button, 5)
 		button.Activated:Connect(function()
 			if GetValue("Level", 1) < q.LevelReq then
 				Notify("info", "Level " .. q.LevelReq .. " required", 3)
@@ -1755,21 +2173,21 @@ ModeButton.Activated:Connect(function()
 	CONFIG.ManualQuest = nil
 	QuestScroll.Visible = manual
 	ModeButton.Text = manual and "Mode: MANUAL (choose below)" or "Mode: AUTO (best quest)"
-	ModeButton.BackgroundColor3 = manual and ORANGE or BLUE
+	ModeButton.BackgroundColor3 = manual and THEME.Warn or THEME.Accent
 	if manual then RefreshQuestList() end
 	ResetQuest()
 	Notify("farm", manual and "Manual mode: choose a quest" or "Auto mode (best quest)", 3)
 end)
 
-local ToolBox = Row("TextBox", 30, { Text = CONFIG.ToolName, PlaceholderText = "Fallback Tool Name (e.g. Combat)", ClearTextOnFocus = false })
-ToolBox.FocusLost:Connect(function()
-	if ToolBox.Text ~= "" then
-		CONFIG.ToolName = ToolBox.Text
-		Notify("farm", "Tool set: " .. ToolBox.Text, 3)
+InputRow("Fallback Tool Name", CONFIG.ToolName, "e.g. Combat", function(box)
+	if box.Text ~= "" then
+		CONFIG.ToolName = box.Text
+		Notify("farm", "Tool set: " .. box.Text, 3)
 	end
 end)
 
 Page("Chests")
+Section("Chest Farm")
 ConfigToggle("Auto Chest", "AutoChest", function(on)
 	chestTarget = nil
 	chestCount = 0
@@ -1780,90 +2198,104 @@ ConfigToggle("Auto Chest", "AutoChest", function(on)
 end)
 
 Page("Stats")
+Section("Point Allocation")
 ConfigToggle("Auto Stats", "AutoStats")
+Section("Target Stats")
 for _, name in ipairs(STATS) do
-	Toggle("   Points in " .. name,
+	Toggle(name,
 		function() return CONFIG.Stats[name] end,
 		function(value) CONFIG.Stats[name] = value end)
 end
 
 Page("Fruit")
+Section("Devil Fruits")
 ConfigToggle("Auto Spin Fruit", "AutoSpin", function(on)
 	nextSpin = 0
 	spinStatus = on and "checking" or "off"
 end)
-
 ConfigToggle("Auto Grab Fruit", "AutoFruit", function(on)
 	if not on then ClearFruit() end
 end)
 
 Page("Bounty")
+Section("PvP & Hunt")
 ConfigToggle("Auto Bounty", "AutoBounty", function(on)
 	if not on then bountyTarget = nil end
 end)
-
 ConfigToggle("Auto Enable PvP", "AutoPvP")
 ConfigToggle("Auto Skills (all tools)", "AutoSkills")
-local SkillHoldBox = Row("TextBox", 30, { Text = tostring(CONFIG.SkillHold), PlaceholderText = "Skill hold time (s)", ClearTextOnFocus = false })
-SkillHoldBox.FocusLost:Connect(function()
-	local n = tonumber(SkillHoldBox.Text)
+InputRow("Skill Hold Time (s)", tostring(CONFIG.SkillHold), "0 - 5", function(box)
+	local n = tonumber(box.Text)
 	if n and n >= 0 and n <= 5 then
 		CONFIG.SkillHold = n
 		Notify("bounty", "Skill hold time: " .. n .. "s", 3)
 	else
 		Notify("info", "Use a value between 0 and 5", 3)
 	end
-	SkillHoldBox.Text = tostring(CONFIG.SkillHold)
+	box.Text = tostring(CONFIG.SkillHold)
 end)
-ConfigToggle("Flee on low health", "BountyFlee")
-local FleeBox = Row("TextBox", 30, { Text = tostring(CONFIG.FleePercent), PlaceholderText = "Flee below (% health)", ClearTextOnFocus = false })
-FleeBox.FocusLost:Connect(function()
-	local n = tonumber(FleeBox.Text)
+
+Section("Safety")
+ConfigToggle("Flee on Low Health", "BountyFlee")
+InputRow("Flee Below (% HP)", tostring(CONFIG.FleePercent), "1 - 99", function(box)
+	local n = tonumber(box.Text)
 	if n and n >= 1 and n < CONFIG.RecoverPercent then
 		CONFIG.FleePercent = math.floor(n)
 		Notify("bounty", "Flee below " .. CONFIG.FleePercent .. "% health", 3)
 	else
 		Notify("info", "Use a value lower than " .. CONFIG.RecoverPercent, 3)
 	end
-	FleeBox.Text = tostring(CONFIG.FleePercent)
+	box.Text = tostring(CONFIG.FleePercent)
 end)
-local RecoverBox = Row("TextBox", 30, { Text = tostring(CONFIG.RecoverPercent), PlaceholderText = "Return when health reaches (%)", ClearTextOnFocus = false })
-RecoverBox.FocusLost:Connect(function()
-	local n = tonumber(RecoverBox.Text)
+InputRow("Return At (% HP)", tostring(CONFIG.RecoverPercent), "2 - 100", function(box)
+	local n = tonumber(box.Text)
 	if n and n > CONFIG.FleePercent and n <= 100 then
 		CONFIG.RecoverPercent = math.floor(n)
 		Notify("bounty", "Return at " .. CONFIG.RecoverPercent .. "% health", 3)
 	else
 		Notify("info", "Use a value between " .. CONFIG.FleePercent + 1 .. " and 100", 3)
 	end
-	RecoverBox.Text = tostring(CONFIG.RecoverPercent)
+	box.Text = tostring(CONFIG.RecoverPercent)
 end)
 
 Page("Shop")
+Section("Fighting Styles")
+ConfigToggle("Auto Buy Fighting Styles", "AutoStyles")
+Section("Swords")
 ConfigToggle("Auto Buy Swords", "AutoSwords")
 for _, sword in ipairs(SWORDS) do
 	local name = sword[1]
-	Toggle(("   %s ($%s)"):format(name, Fmt(sword[2])),
+	Toggle(("%s ($%s)"):format(name, Fmt(sword[2])),
 		function() return CONFIG.Swords[name] == true end,
 		function(value) CONFIG.Swords[name] = value end)
 end
 
-ConfigToggle("Fighting Styles", "AutoStyles")
-
 Page("Haki")
+Section("Abilities")
 ConfigToggle("Auto Buy Abilities", "AutoAbilities")
 for _, a in ipairs(ABILITIES) do
 	local name = a[1]
-	Toggle(("   %s ($%s)"):format(name, Fmt(a[2])),
+	Toggle(("%s ($%s)"):format(name, Fmt(a[2])),
 		function() return CONFIG.AbilityList[name] == true end,
 		function(value) CONFIG.AbilityList[name] = value end)
 end
 ConfigToggle("Auto Buy Ken ($750k)", "AutoKenBuy")
 ConfigToggle("Auto Enable Buso", "AutoBuso")
 ConfigToggle("Auto Enable Ken", "AutoKen")
-local HakiInfo = Row("TextLabel", 330, {
-	Text = "", Font = Enum.Font.Gotham, TextXAlignment = Enum.TextXAlignment.Left,
-	TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true,
+
+Section("Status")
+local HakiCard = Card(280)
+Create("UIPadding", HakiCard, { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) })
+local HakiInfo = Create("TextLabel", HakiCard, {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundTransparency = 1,
+	Text = "",
+	TextColor3 = THEME.Text,
+	Font = Enum.Font.Gotham,
+	TextSize = 11,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	TextYAlignment = Enum.TextYAlignment.Top,
+	TextWrapped = true,
 })
 task.spawn(function()
 	while ScreenGui.Parent do
@@ -1873,23 +2305,25 @@ task.spawn(function()
 end)
 
 Page("Skills")
+Section("Aimbot")
 ConfigToggle("Aimbot (aim at player)", "Aimbot", function(on)
 	if not on then
 		SetShiftLock(false)
 		aimTarget = nil
 	end
 end)
-ConfigToggle("   Only when using skill", "AimbotOnlySkill")
-local AimRangeBox = Row("TextBox", 30, { Text = tostring(CONFIG.AimbotRange), PlaceholderText = "Aimbot range (studs)", ClearTextOnFocus = false })
-AimRangeBox.FocusLost:Connect(function()
-	local n = tonumber(AimRangeBox.Text)
+ConfigToggle("Only When Using Skill", "AimbotOnlySkill")
+InputRow("Aimbot Range (studs)", tostring(CONFIG.AimbotRange), "e.g. 250", function(box)
+	local n = tonumber(box.Text)
 	if n and n > 0 then
 		CONFIG.AimbotRange = n
 		Notify("farm", "Aimbot range: " .. n .. " studs", 3)
 	else
-		AimRangeBox.Text = tostring(CONFIG.AimbotRange)
+		box.Text = tostring(CONFIG.AimbotRange)
 	end
 end)
+
+Section("Cooldown & Mastery")
 ConfigToggle("No Cooldown", "NoCooldown")
 ConfigToggle("Local Mastery (unlocks skills)", "FakeMastery", function(on)
 	if on then
@@ -1898,31 +2332,34 @@ ConfigToggle("Local Mastery (unlocks skills)", "FakeMastery", function(on)
 		RestoreMastery()
 	end
 end)
-local MasteryBox = Row("TextBox", 30, { Text = tostring(CONFIG.MasteryValue), PlaceholderText = "Mastery (0 to 600)", ClearTextOnFocus = false })
-MasteryBox.FocusLost:Connect(function()
-	local n = tonumber(MasteryBox.Text)
+InputRow("Mastery Value (0-600)", tostring(CONFIG.MasteryValue), "0 - 600", function(box)
+	local n = tonumber(box.Text)
 	if n then
 		CONFIG.MasteryValue = math.clamp(math.floor(n), 0, 600)
-		MasteryBox.Text = tostring(CONFIG.MasteryValue)
+		box.Text = tostring(CONFIG.MasteryValue)
 		Notify("haki", "Mastery set: " .. CONFIG.MasteryValue, 3)
 	else
-		MasteryBox.Text = tostring(CONFIG.MasteryValue)
+		box.Text = tostring(CONFIG.MasteryValue)
 	end
 end)
 
 Page("Codes")
+Section("Redeem")
 ConfigToggle("Auto Redeem Codes", "AutoCodes", function(on)
 	if on then RedeemCodes() end
 end)
 
 Page("Crew")
-local CrewName = Row("TextBox", 30, { Text = "", PlaceholderText = "Crew name (6 to 12 chars)", ClearTextOnFocus = false })
-local CrewLogo = Row("TextBox", 30, { Text = "", PlaceholderText = "Logo ID (optional)", ClearTextOnFocus = false })
-Row("TextButton", 30, { Text = "Create Crew", BackgroundColor3 = BLUE }).Activated:Connect(function()
+Section("Create Crew")
+local CrewName = InputRow("Crew Name", "", "6 - 12 chars")
+local CrewLogo = InputRow("Logo ID (optional)", "", "Asset ID")
+ActionButton("Create Crew", THEME.Accent, function()
 	CreateCrew(CrewName.Text, CrewLogo.Text)
 end)
-local CrewPlayer = Row("TextBox", 30, { Text = "", PlaceholderText = "Player name", ClearTextOnFocus = false })
-Row("TextButton", 30, { Text = "Invite", BackgroundColor3 = BLUE }).Activated:Connect(function()
+
+Section("Invite")
+local CrewPlayer = InputRow("Player Name", "", "Username")
+ActionButton("Send Invite", nil, function()
 	if CrewPlayer.Text ~= "" then
 		CrewAction("INVITE", { Name = CrewPlayer.Text })
 		Notify("info", "Invite sent: " .. CrewPlayer.Text, 3)
@@ -1930,27 +2367,27 @@ Row("TextButton", 30, { Text = "Invite", BackgroundColor3 = BLUE }).Activated:Co
 end)
 
 Page("Visual")
-Row("TextLabel", 30, { Text = "Fake: only visible on your screen" })
-local FakeLevelBox = Row("TextBox", 30, { Text = CONFIG.FakeLevel, PlaceholderText = "Fake level", ClearTextOnFocus = false })
-local FakeBountyBox = Row("TextBox", 30, { Text = CONFIG.FakeBounty, PlaceholderText = "Fake bounty", ClearTextOnFocus = false })
+Section("Client-Side Spoof")
 ConfigToggle("Show Fake Level/Bounty", "FakeTag", UpdateFakeTag)
-FakeLevelBox.FocusLost:Connect(function()
-	CONFIG.FakeLevel = FakeLevelBox.Text
+InputRow("Fake Level", CONFIG.FakeLevel, "e.g. 2800", function(box)
+	CONFIG.FakeLevel = box.Text
 	UpdateFakeTag()
-	Notify("info", "Fake level: " .. FakeLevelBox.Text, 3)
+	Notify("info", "Fake level: " .. box.Text, 3)
 end)
-FakeBountyBox.FocusLost:Connect(function()
-	CONFIG.FakeBounty = FakeBountyBox.Text
+InputRow("Fake Bounty", CONFIG.FakeBounty, "e.g. 15M", function(box)
+	CONFIG.FakeBounty = box.Text
 	UpdateFakeTag()
-	Notify("info", "Fake bounty: " .. FakeBountyBox.Text, 3)
+	Notify("info", "Fake bounty: " .. box.Text, 3)
 end)
 
 Page("Settings")
+Section("Preferences")
 ConfigToggle("Notifications", "Notifications")
-ConfigToggle("Puzzles", "AutoPuzzles")
-local RemoteBox = Row("TextBox", 30, { Text = "", PlaceholderText = "Remote Name (e.g. ClaimReward)" })
-local RemoteButton = Row("TextButton", 30, { Text = "Fire Remote", BackgroundColor3 = BLUE })
-RemoteButton.Activated:Connect(function()
+ConfigToggle("Auto Puzzles", "AutoPuzzles")
+
+Section("Debug Remote")
+local RemoteBox = InputRow("Remote Name", "", "e.g. ClaimReward")
+ActionButton("Fire Remote", nil, function()
 	if RemoteBox.Text == "" then return end
 	local remote = Remotes:FindFirstChild(RemoteBox.Text, true)
 	if remote then
@@ -1963,10 +2400,11 @@ end)
 
 SelectPage("Main")
 
-MakeDraggable(OpenButton, OpenButton)
-MakeDraggable(Title, Main)
+local wasOpenDragged = MakeDraggable(OpenButton, OpenButton)
+MakeDraggable(Header, Main)
 
 OpenButton.Activated:Connect(function()
+	if wasOpenDragged() then return end
 	Main.Visible = not Main.Visible
 	if Main.Visible and QuestScroll.Visible then RefreshQuestList() end
 end)
@@ -1974,9 +2412,12 @@ Close.Activated:Connect(function() Main.Visible = false end)
 
 task.spawn(function()
 	while ScreenGui.Parent do
-		Status.Text = ("Level: %d\nQuest: %s\nEnemy: %s\nFree Points: %d\nSpin: %s"):format(
-			GetValue("Level", 1), currentQuestName or "None", currentEnemyName or "None",
-			GetValue("AvailablePoints", 0), spinStatus)
+		StatLevel.Text = tostring(GetValue("Level", 1))
+		StatQuest.Text = currentQuestName or "None"
+		StatEnemy.Text = currentEnemyName or "None"
+		StatPoints.Text = Fmt(GetValue("AvailablePoints", 0))
+		StatSpin.Text = spinStatus
+		StatusDot.BackgroundColor3 = CONFIG.Enabled and THEME.Success or THEME.Muted
 		task.wait(1)
 	end
 end)
