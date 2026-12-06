@@ -1603,7 +1603,7 @@ local Main = New("Frame", ScreenGui, {
 })
 
 local Title = New("TextLabel", Main, {
-	Size = UDim2.new(1, 0, 0, 40), Text = "BETA TEST", BackgroundColor3 = Color3.fromRGB(35, 35, 35),
+	Size = UDim2.new(1, 0, 0, 40), Text = "MASTER KEY - HUB (VERSION #1)", BackgroundColor3 = Color3.fromRGB(35, 35, 35),
 	TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 16, Active = true,
 })
 local Close = New("TextButton", Main, {
