@@ -22,11 +22,12 @@ local CONFIG = {
 	ToolName = "Combat",
 	BypassAttackSpeed = true, -- bypasses local M1 cooldown and loop update throttle
 	ExpandHitbox = true, -- expands NPC HumanoidRootPart during autofarm
-	HitboxSize = 60, -- NPC hitbox size in studs
+	HitboxSize = 20, -- balanced NPC hitbox size in studs (avoids physics/raycast overlap issues)
+	FarmPosition = "Above", -- "Above" or "Behind"
 	UpdateDelay = 0.1,
 	M1Cooldown = 0.1,
 	PatrolSpeed = 0.5,
-	FarmHeight = 4.5, -- studs above the enemy (within shorter melee reach)
+	FarmHeight = 4.5, -- studs above the enemy
 	BountyHeight = 4, -- studs above the player
 	QuestMode = "Auto",
 	ManualQuest = nil,
@@ -364,6 +365,8 @@ end
 
 -- ================= COMBAT & HITBOX =================
 local originalHitboxes = setmetatable({}, { __mode = "k" })
+local enemyIgnore = setmetatable({}, { __mode = "k" })
+local lastTarget, lastTargetHp, lastTargetDmgTime = nil, 0, 0
 
 local function ApplyHitbox(enemy)
 	local part = enemy and enemy:FindFirstChild("HumanoidRootPart")
@@ -494,7 +497,7 @@ local function Attack(tool)
 
 	lastM1 = os.clock()
 
-	-- Activates the tool natively (required for styles like Black Leg / Electric that use Tool.Activated)
+	-- Activates the tool natively (handles styles using Tool.Activated like Black Leg / Electric)
 	pcall(tool.Activate, tool)
 
 	-- Also fires a direct M1 remote if exposed (like Combat)
@@ -514,14 +517,17 @@ local function FindEnemy(name, root)
 	local enemies = workspace:FindFirstChild("Enemies")
 	if not enemies then return nil end
 	local best, bestRank, bestDist = nil, math.huge, math.huge
+	local now = os.clock()
 	for _, enemy in ipairs(enemies:GetChildren()) do
-		local hum = enemy:FindFirstChildOfClass("Humanoid")
-		local part = enemy:FindFirstChild("HumanoidRootPart")
-		if hum and part and hum.Health > 0 and string.find(enemy.Name, name, 1, true) then
-			local rank = enemy.Name == name and 1 or 2
-			local dist = (root.Position - part.Position).Magnitude
-			if rank < bestRank or (rank == bestRank and dist < bestDist) then
-				best, bestRank, bestDist = enemy, rank, dist
+		if (enemyIgnore[enemy] or 0) <= now and not enemy:FindFirstChildOfClass("ForceField") then
+			local hum = enemy:FindFirstChildOfClass("Humanoid")
+			local part = enemy:FindFirstChild("HumanoidRootPart")
+			if hum and part and hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Dead and string.find(enemy.Name, name, 1, true) then
+				local rank = enemy.Name == name and 1 or 2
+				local dist = (root.Position - part.Position).Magnitude
+				if rank < bestRank or (rank == bestRank and dist < bestDist) then
+					best, bestRank, bestDist = enemy, rank, dist
+				end
 			end
 		end
 	end
@@ -580,13 +586,43 @@ local function Farm(root)
 
 	local target = FindEnemy(quest.Enemy, root)
 	if not target then
+		lastTarget = nil
 		Patrol(root, quest.Enemy)
 		return
 	end
 	StopPatrol()
+
+	local targetHum = target:FindFirstChildOfClass("Humanoid")
+	local now = os.clock()
+	if target ~= lastTarget then
+		lastTarget = target
+		lastTargetHp = targetHum and targetHum.Health or 0
+		lastTargetDmgTime = now
+	elseif targetHum then
+		if targetHum.Health < lastTargetHp then
+			lastTargetHp = targetHum.Health
+			lastTargetDmgTime = now
+		elseif now - lastTargetDmgTime >= 5 then
+			-- Temporarily skip an NPC that takes zero damage for 5 seconds
+			enemyIgnore[target] = now + 15
+			lastTarget = nil
+			NotifyEvery("skipmob", 5, "farm", "NPC took no damage, switching target", 2)
+			return
+		end
+	end
+
 	local targetRoot = target.HumanoidRootPart
-	local above = targetRoot.Position + Vector3.new(0, CONFIG.FarmHeight, 0)
-	root.CFrame = CFrame.lookAt(above, targetRoot.Position)
+	local hitPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso") or targetRoot
+	local useBehind = CONFIG.FarmPosition == "Behind" or (now - lastTargetDmgTime >= 2)
+
+	if useBehind then
+		local behind = hitPart.Position - targetRoot.CFrame.LookVector * 3.5 + Vector3.new(0, 0.5, 0)
+		root.CFrame = CFrame.lookAt(behind, hitPart.Position)
+	else
+		-- Slight Z offset prevents CFrame.lookAt collinearity/gimbal lock directly over the target
+		local above = hitPart.Position + Vector3.new(0, CONFIG.FarmHeight, 1.5)
+		root.CFrame = CFrame.lookAt(above, hitPart.Position)
+	end
 	root.AssemblyLinearVelocity = Vector3.zero
 	Attack(tool)
 end
@@ -1044,7 +1080,7 @@ local function AutoBounty(root)
 	end
 	StopPatrol()
 	local targetRoot = bountyTarget.Character.HumanoidRootPart
-	local position = targetRoot.Position + Vector3.new(0, CONFIG.BountyHeight, 0)
+	local position = targetRoot.Position + Vector3.new(0, CONFIG.BountyHeight, 1.5)
 	root.CFrame = CFrame.lookAt(position, targetRoot.Position)
 	root.AssemblyLinearVelocity = Vector3.zero
 
@@ -1498,6 +1534,7 @@ end
 
 LocalPlayer.CharacterAdded:Connect(function(char)
 	fleeing = false
+	lastTarget = nil
 	Notify("info", "Character respawned", 2)
 	if char:WaitForChild("Head", 10) then UpdateFakeTag() end
 end)
@@ -2088,6 +2125,14 @@ ConfigToggle("Auto Farm", "Enabled", function(on)
 end)
 ConfigToggle("Auto Equip Melee", "AutoMelee")
 ConfigToggle("Bypass Attack Speed", "BypassAttackSpeed")
+
+local PosButton = ActionButton("Farm Position: " .. string.upper(CONFIG.FarmPosition), nil)
+PosButton.Activated:Connect(function()
+	CONFIG.FarmPosition = CONFIG.FarmPosition == "Above" and "Behind" or "Above"
+	PosButton.Text = "Farm Position: " .. string.upper(CONFIG.FarmPosition)
+	Notify("farm", "Farm position: " .. CONFIG.FarmPosition, 2)
+end)
+
 InputRow("Farm Height (studs)", tostring(CONFIG.FarmHeight), "1 - 20", function(box)
 	local n = tonumber(box.Text)
 	if n and n >= 1 and n <= 20 then
