@@ -3,90 +3,133 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+
+local okVIM, VirtualInputManager = pcall(function()
+	return game:GetService("VirtualInputManager")
+end)
+local okVU, VirtualUser = pcall(function()
+	return game:GetService("VirtualUser")
+end)
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
+local QuestsData = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Quests"))
 
 local FIRST_SEA_PLACE_ID = 75616037906915
 local MAX_LEVEL_FIRST_SEA = 675
-local STATS = { "Melee", "Defense", "Sword", "Gun", "Blox Fruit" }
-local CODES = {
-	"BETATESTER", "RELEASE", "NEWUPDATE", "THUNDERFRUIT", "SHUTDOWNFIX2",
-	"SHUTDOWNFIX1", "PROJECT_REMASTERED", "SORRYFORERROR", "SORRYFORERROR2",
+local CONFIG_FILE = "NACheat_Hub_Config.json"
+local STAGE_EXP = { 0, 4000, 12000, 24000, 48000, 60000 }
+
+local STATS = {
+	{ Key = "Melee", Label = "Melee" },
+	{ Key = "Defense", Label = "Defense" },
+	{ Key = "Sword", Label = "Sword" },
+	{ Key = "Gun", Label = "Gun" },
+	{ Key = "Blox Fruit", Label = "Fruit" },
 }
 
-local CONFIG = {
-	Enabled = true,
-	AutoMelee = true, -- automatically equips any melee fighting style owned
-	ToolName = "Combat",
-	BypassAttackSpeed = true, -- bypasses local M1 cooldown and loop update throttle
-	ExpandHitbox = true, -- expands NPC HumanoidRootPart during autofarm
-	HitboxSize = 20, -- balanced NPC hitbox size in studs (avoids physics/raycast overlap issues)
-	FarmPosition = "Above", -- "Above" or "Behind"
-	UpdateDelay = 0.1,
-	M1Cooldown = 0.1,
-	PatrolSpeed = 0.5,
-	FarmHeight = 4.5, -- studs above the enemy
-	BountyHeight = 4, -- studs above the player
+local DEFAULT_CONFIG = {
+	-- Autofarm
+	AutoFarm = false,
+	AutoBoss = false,
+	TakeBossQuest = true,
+	SelectedBoss = nil,
+	KillAura = false,
+	KillAuraRange = 600,
+	IgnoreBossQuests = false,
 	QuestMode = "Auto",
 	ManualQuest = nil,
-	IgnoreBossQuests = false,
+	-- Weapon & Hitbox
+	WeaponMode = "AutoMelee", -- "AutoMelee" | "AutoSword" | "Custom"
+	SelectedWeapon = "Combat",
+	ExpandHitbox = true,
+	HitboxSize = 35,
+	FarmHeight = 7, -- hover far enough so NPCs cannot hit you
+	UpdateDelay = 0.05,
+	M1Cooldown = 0.05,
+	PatrolSpeed = 0.5,
+	-- Stat
 	AutoStats = false,
 	Stats = { Melee = true, Defense = false, Sword = false, Gun = false, ["Blox Fruit"] = false },
-	AutoSpin = false,
-	AutoFruit = false,
-	FruitSpeed = 300, -- studs per second
-	AutoCodes = false,
-	AutoStyles = false,
-	AutoPuzzles = false,
+	-- Farm Other
+	AutoBusoFarm = false,
+	BusoSpamDelay = 0.25,
+	AutoKenFarm = false,
+	KenFallbackAny = false,
 	AutoChest = false,
-	ChestDelay = 0.5, -- seconds stopped at each chest
-	ChestIgnoreTime = 30, -- do not return to the same chest for X seconds
-	AutoBounty = false,
-	BountyMaxAbove = 70, -- attacks players up to this many levels above
-	BountyTimeout = 30, -- gives up on target after X seconds
-	BountyIgnoreTime = 60, -- do not repeat the same target for X seconds
-	BountyFlee = true, -- flees when health gets low during Auto Bounty
-	FleePercent = 30, -- flees below X% health
-	RecoverPercent = 80, -- returns when health reaches X%
-	FleeHeight = 10000, -- flee height (studs)
-	AutoSwords = false,
-	Swords = {},
-	Notifications = true,
-	AutoPvP = true, -- enables PvP along with Auto Bounty
-	FakeTag = false,
-	FakeLevel = "2800",
-	FakeBounty = "15M",
-	-- Haki / abilities
-	AutoAbilities = false,
-	AbilityList = { Geppo = true, Buso = true, FlashStep = true },
-	AutoKenBuy = false,
-	AutoBuso = true, -- also turns on automatically when Farm / Bounty are active
+	ChestDelay = 0.45,
+	ChestIgnoreTime = 30,
+	-- Setting
+	AutoBuso = false,
 	AutoKen = false,
-	-- Skills
-	Aimbot = false,
-	AimbotRange = 250, -- studs
-	AimbotPrediction = 0.1, -- seconds of movement prediction
-	AimbotOnlySkill = true, -- only aims while using a skill
-	NoCooldown = false,
-	FakeMastery = false,
-	MasteryValue = 600,
-	-- Auto Skills (Auto Bounty)
-	AutoSkills = true, -- uses skills from all tools on the Auto Bounty target
-	SkillHold = 0.4, -- time holding Holdable skills before releasing (s)
+	AntiAFK = true,
+	Notifications = true,
 }
 
-local SWORDS = {
-	{ "Katana", 1000 }, { "Cutlass", 1000 }, { "Dual Katana", 12000 }, { "Iron Mace", 25000 },
-	{ "Triple Katana", 60000 }, { "Pipe", 100000 }, { "Dual-Headed Blade", 400000 },
-	{ "Soul Cane", 750000 }, { "Bisento", 1000000 },
-}
+local function CloneTable(tbl)
+	local copy = {}
+	for k, v in pairs(tbl) do
+		copy[k] = type(v) == "table" and CloneTable(v) or v
+	end
+	return copy
+end
+
+local CONFIG = CloneTable(DEFAULT_CONFIG)
+
+local function LoadConfig()
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then return false end
+	if not isfile(CONFIG_FILE) then return false end
+	local ok, raw = pcall(readfile, CONFIG_FILE)
+	if not ok or type(raw) ~= "string" then return false end
+	local okJson, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not okJson or type(decoded) ~= "table" then return false end
+
+	for k, v in pairs(decoded) do
+		if k == "Stats" and type(v) == "table" then
+			for sk, sv in pairs(v) do
+				if CONFIG.Stats[sk] ~= nil and type(sv) == "boolean" then
+					CONFIG.Stats[sk] = sv
+				end
+			end
+		elseif k == "ManualQuest" and type(v) == "table" then
+			CONFIG.ManualQuest = v
+		elseif (k == "SelectedBoss" or k == "SelectedWeapon") and type(v) == "string" then
+			CONFIG[k] = v
+		elseif DEFAULT_CONFIG[k] ~= nil and type(v) == type(DEFAULT_CONFIG[k]) then
+			CONFIG[k] = v
+		end
+	end
+	return true
+end
+
+local function SaveConfig()
+	if type(writefile) ~= "function" then
+		return false, "Executor does not support writefile"
+	end
+	local okJson, encoded = pcall(HttpService.JSONEncode, HttpService, CONFIG)
+	if not okJson then return false, "Failed to encode settings" end
+	local okWrite, err = pcall(writefile, CONFIG_FILE, encoded)
+	if not okWrite then return false, tostring(err) end
+	return true
+end
+
+local loadedFromDisk = LoadConfig()
 
 local MELEE_NAMES = {
 	"Godhuman", "Sanguine Art", "Dragon Talon", "Electric Claw", "Sharkman Karate",
 	"Death Step", "Superhuman", "Dragon Breath", "Water Kung Fu", "Fishman Karate",
 	"Electric", "Electro", "Black Leg", "Dark Step", "Combat",
+}
+
+local SWORD_NAMES = {
+	"Cursed Dual Katana", "True Triple Katana", "Dark Blade", "Hallow Scythe",
+	"Shark Anchor", "Fox Lamp", "Spikey Trident", "Dragon Trident", "Buddy Sword",
+	"Rengoku", "Yama", "Tushita", "Canvander", "Midnight Blade", "Twin Hooks",
+	"Gravity Cane", "Soul Cane", "Bisento", "Dual-Headed Blade", "Triple Katana",
+	"Dual Katana", "Iron Mace", "Cutlass", "Katana", "Pipe", "Saber", "Pole",
+	"Warden's Sword", "Shark Saw", "Trident", "Longsword", "Jitte",
 }
 
 local NON_MELEE_TOOLTIPS = {
@@ -97,36 +140,32 @@ local NON_MELEE_TOOLTIPS = {
 }
 
 local SWORD_SET = {}
-for _, sword in ipairs(SWORDS) do
-	SWORD_SET[string.lower(sword[1])] = true
+for _, name in ipairs(SWORD_NAMES) do
+	SWORD_SET[string.lower(name)] = true
 end
 
-local ABILITIES = { { "Geppo", 10000 }, { "Buso", 25000 }, { "FlashStep", 100000 } }
-local STAGE_EXP = { 0, 4000, 12000, 24000, 48000, 60000 } -- stages 0 to 5
-local KEN_PRICE, KEN_LEVEL = 750000, 300
+local HAKI_MARKERS = { "Buso", "HasBuso", "Haki", "Enhancement", "Armament", "BusoArm", "HakiAura" }
 
+-- ================= STATE =================
 local currentQuestKey, startedQuestKey = nil, nil
 local currentQuestName, currentEnemyName = nil, nil
 local lastQuestTry, lastM1, lastUpdate, combo = 0, 0, 0, 1
 local patrolAngle, patrolTween = 0, nil
-local fruitTarget, fruitTween, fruitBillboard = nil, nil, nil
-local nextSpin, spinBusy, spinStatus = 0, false, "off"
-local lastStats, lastStyles, lastPuzzle, lastFruitCheck = 0, 0, 0, 0
-local codesRunning = false
+local lastStats, lastBuso, lastKen, lastBusoSpam, kenPausedUntil = 0, 0, 0, 0, 0
+local killAuraOrigin = nil
 
 -- ================= NOTIFICATIONS =================
 local STYLES = {
-	fruit = { "FRUIT", Color3.fromRGB(244, 63, 94) },
 	quest = { "QUEST", Color3.fromRGB(56, 189, 248) },
 	complete = { "COMPLETE", Color3.fromRGB(250, 204, 21) },
 	level = { "LEVEL UP", Color3.fromRGB(52, 211, 153) },
-	bounty = { "BOUNTY", Color3.fromRGB(251, 146, 60) },
-	shop = { "SHOP", Color3.fromRGB(168, 85, 247) },
+	farm = { "FARM", Color3.fromRGB(74, 222, 128) },
+	boss = { "BOSS", Color3.fromRGB(244, 63, 94) },
 	haki = { "HAKI", Color3.fromRGB(129, 140, 248) },
 	ken = { "KEN", Color3.fromRGB(45, 212, 191) },
-	farm = { "FARM", Color3.fromRGB(74, 222, 128) },
 	stats = { "STATS", Color3.fromRGB(244, 114, 182) },
 	chest = { "CHEST", Color3.fromRGB(234, 179, 8) },
+	shop = { "SHOP", Color3.fromRGB(168, 85, 247) },
 	on = { "ENABLED", Color3.fromRGB(52, 211, 153) },
 	off = { "DISABLED", Color3.fromRGB(148, 163, 184) },
 	info = { "INFO", Color3.fromRGB(148, 163, 184) },
@@ -158,7 +197,7 @@ local notifyOrder = 0
 local function Notify(kind, message, duration)
 	if not CONFIG.Notifications then return end
 	local style = STYLES[kind] or STYLES.info
-	duration = duration or 4
+	duration = duration or 3.5
 	notifyOrder += 1
 
 	local slot = Instance.new("Frame")
@@ -234,8 +273,7 @@ local function NotifyEvery(key, cooldown, kind, message, duration)
 	Notify(kind, message, duration)
 end
 
-local QuestsData = require(ReplicatedStorage:WaitForChild("Modules"):WaitForChild("Quests"))
-
+-- ================= HELPERS =================
 local function Fmt(n)
 	return (tostring(math.floor(tonumber(n) or 0)):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
 end
@@ -272,7 +310,17 @@ local function GetTools()
 	return tools
 end
 
--- ================= QUESTS =================
+local function CallRemote(remote, ...)
+	if not remote then return false end
+	if remote:IsA("RemoteFunction") then
+		return pcall(remote.InvokeServer, remote, ...)
+	elseif remote:IsA("RemoteEvent") then
+		return pcall(remote.FireServer, remote, ...)
+	end
+	return false
+end
+
+-- ================= QUESTS & BOSS DATA =================
 local function GetQuestList()
 	local list = {}
 	local maxLevel = game.PlaceId == FIRST_SEA_PLACE_ID and MAX_LEVEL_FIRST_SEA or math.huge
@@ -296,6 +344,16 @@ local function GetQuestList()
 	return list
 end
 
+local function GetBossList()
+	local bosses = {}
+	for _, q in ipairs(GetQuestList()) do
+		if q.IsBoss then
+			table.insert(bosses, q)
+		end
+	end
+	return bosses
+end
+
 local function GetBestQuest()
 	local level, best = GetValue("Level", 1), nil
 	for _, q in ipairs(GetQuestList()) do
@@ -317,7 +375,7 @@ task.spawn(function()
 			if action == "Start" and data then
 				Notify("quest", ("%s: defeat %s x%s"):format(tostring(data.Name), tostring(data.Mob), tostring(data.Need)))
 			elseif action == "Complete" then
-				Notify("complete", "Reward received!", 5)
+				Notify("complete", "Reward received!", 4)
 			elseif action == "Abandon" then
 				Notify("quest", "Quest abandoned", 3)
 			end
@@ -333,7 +391,7 @@ local function StartQuest(quest)
 	if key ~= currentQuestKey then
 		currentQuestKey = key
 		currentQuestName, currentEnemyName = quest.Group, quest.Enemy
-		Notify("farm", ("Farming %s (Lv %d)"):format(quest.Enemy, quest.LevelReq), 3)
+		Notify("farm", ("Target: %s (Lv %d)"):format(quest.Enemy, quest.LevelReq), 3)
 	end
 	if startedQuestKey == key or os.clock() - lastQuestTry < 2 then return end
 	lastQuestTry = os.clock()
@@ -349,8 +407,12 @@ local function StartQuest(quest)
 	end)
 end
 
--- ================= SKILL CONFIG CACHE =================
+-- ================= WEAPON SELECTION & HITBOX =================
 local skillConfigCache = setmetatable({}, { __mode = "k" })
+local originalHitboxes = setmetatable({}, { __mode = "k" })
+local enemyIgnore = setmetatable({}, { __mode = "k" })
+local lastTarget, lastTargetHp, lastTargetDmgTime = nil, 0, 0
+local hoverAdjustment, lastAdjustTime = 0, 0
 
 local function GetToolSkillConfig(tool)
 	local cached = skillConfigCache[tool]
@@ -358,15 +420,10 @@ local function GetToolSkillConfig(tool)
 	local setup = tool:FindFirstChild("SkillSetup")
 	if not setup or not setup:IsA("ModuleScript") then return nil end
 	local ok, config = pcall(require, setup)
-	if not ok or type(config) ~= "table" or type(config.Skills) ~= "table" then return nil end
+	if not ok or type(config) ~= "table" then return nil end
 	skillConfigCache[tool] = config
 	return config
 end
-
--- ================= COMBAT & HITBOX =================
-local originalHitboxes = setmetatable({}, { __mode = "k" })
-local enemyIgnore = setmetatable({}, { __mode = "k" })
-local lastTarget, lastTargetHp, lastTargetDmgTime = nil, 0, 0
 
 local function ApplyHitbox(enemy)
 	local part = enemy and enemy:FindFirstChild("HumanoidRootPart")
@@ -387,7 +444,7 @@ local function ApplyHitbox(enemy)
 	part.Massless = true
 	part.CanTouch = true
 	part.CanQuery = true
-	part.Transparency = 0.7
+	part.Transparency = 0.75
 end
 
 local function RestoreHitboxes()
@@ -402,12 +459,21 @@ local function RestoreHitboxes()
 	table.clear(originalHitboxes)
 end
 
+local function GetWeaponAttrType(tool)
+	local wType = tool:GetAttribute("WeaponType") or tool:GetAttribute("Category") or tool:GetAttribute("Type")
+	return type(wType) == "string" and string.lower(wType) or ""
+end
+
 local function IsMeleeTool(tool)
 	local tip = string.lower(tool.ToolTip or "")
 	if tip == "melee" or tip == "fighting style" then return true end
-	local wType = tool:GetAttribute("WeaponType") or tool:GetAttribute("Category") or tool:GetAttribute("Type")
-	if type(wType) == "string" and string.lower(wType) == "melee" then return true end
-	return false
+	return GetWeaponAttrType(tool) == "melee"
+end
+
+local function IsSwordTool(tool)
+	local tip = string.lower(tool.ToolTip or "")
+	if tip == "sword" or GetWeaponAttrType(tool) == "sword" then return true end
+	return SWORD_SET[string.lower(tool.Name)] == true
 end
 
 local function FindMeleeTool()
@@ -433,20 +499,43 @@ local function FindMeleeTool()
 	return nil
 end
 
+local function FindSwordTool()
+	local tools = GetTools()
+	for _, tool in ipairs(tools) do
+		if IsSwordTool(tool) then return tool end
+	end
+	for _, swordName in ipairs(SWORD_NAMES) do
+		local target = string.lower(swordName)
+		for _, tool in ipairs(tools) do
+			if string.find(string.lower(tool.Name), target, 1, true) then
+				return tool
+			end
+		end
+	end
+	return nil
+end
+
 local function EquipTool()
 	local _, char, hum = GetRoot()
 	local backpack = LocalPlayer:FindFirstChild("Backpack")
 	if not char or not backpack then return nil end
 
-	if CONFIG.AutoMelee then
+	if CONFIG.WeaponMode == "AutoMelee" then
 		local melee = FindMeleeTool()
 		if melee then
 			if melee.Parent == backpack then hum:EquipTool(melee) end
 			return melee
 		end
+	elseif CONFIG.WeaponMode == "AutoSword" then
+		local sword = FindSwordTool()
+		if sword then
+			if sword.Parent == backpack then hum:EquipTool(sword) end
+			return sword
+		end
 	end
 
-	local wanted = string.lower(CONFIG.ToolName)
+	-- Custom / Selected Weapon fallback
+	local wanted = string.lower(CONFIG.SelectedWeapon or "Combat")
 	for _, container in ipairs({ char, backpack }) do
 		for _, tool in ipairs(container:GetChildren()) do
 			if tool:IsA("Tool") and string.find(string.lower(tool.Name), wanted, 1, true) then
@@ -455,7 +544,8 @@ local function EquipTool()
 			end
 		end
 	end
-	NotifyEvery("notool", 15, "info", CONFIG.AutoMelee and "No melee tool found" or ("Tool '" .. CONFIG.ToolName .. "' not found"), 3)
+
+	NotifyEvery("notool", 15, "info", "Weapon not found (" .. tostring(CONFIG.WeaponMode) .. ")", 3)
 	return nil
 end
 
@@ -479,28 +569,12 @@ end
 
 local function Attack(tool)
 	if not tool then return end
-
-	if CONFIG.BypassAttackSpeed then
-		for _, attr in ipairs({ "Cooldown_M1", "M1Cooldown", "AttackCooldown", "ComboCooldown", "Cooldown" }) do
-			if tool:GetAttribute(attr) ~= nil then tool:SetAttribute(attr, nil) end
-		end
-		if LocalPlayer:GetAttribute("GlobalAttackBusy") ~= nil then
-			LocalPlayer:SetAttribute("GlobalAttackBusy", nil)
-		end
-		if LocalPlayer:GetAttribute("Attacking") ~= nil then
-			LocalPlayer:SetAttribute("Attacking", false)
-		end
-		tool.Enabled = true
-	else
-		if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
-	end
-
+	if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
 	lastM1 = os.clock()
 
-	-- Activates the tool natively (handles styles using Tool.Activated like Black Leg / Electric)
+	tool.Enabled = true
 	pcall(tool.Activate, tool)
 
-	-- Also fires a direct M1 remote if exposed (like Combat)
 	local remote = FindAttackRemote(tool)
 	if remote then
 		if remote:IsA("RemoteEvent") then
@@ -513,21 +587,27 @@ local function Attack(tool)
 	combo = combo % 4 + 1
 end
 
+-- ================= ENEMY FINDING & COMBAT =================
+local function IsAliveEnemy(enemy, now)
+	if (enemyIgnore[enemy] or 0) > now then return false end
+	if enemy:FindFirstChildOfClass("ForceField") then return false end
+	local hum = enemy:FindFirstChildOfClass("Humanoid")
+	local part = enemy:FindFirstChild("HumanoidRootPart")
+	return hum and part and hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Dead
+end
+
 local function FindEnemy(name, root)
 	local enemies = workspace:FindFirstChild("Enemies")
 	if not enemies then return nil end
 	local best, bestRank, bestDist = nil, math.huge, math.huge
 	local now = os.clock()
 	for _, enemy in ipairs(enemies:GetChildren()) do
-		if (enemyIgnore[enemy] or 0) <= now and not enemy:FindFirstChildOfClass("ForceField") then
-			local hum = enemy:FindFirstChildOfClass("Humanoid")
-			local part = enemy:FindFirstChild("HumanoidRootPart")
-			if hum and part and hum.Health > 0 and hum:GetState() ~= Enum.HumanoidStateType.Dead and string.find(enemy.Name, name, 1, true) then
-				local rank = enemy.Name == name and 1 or 2
-				local dist = (root.Position - part.Position).Magnitude
-				if rank < bestRank or (rank == bestRank and dist < bestDist) then
-					best, bestRank, bestDist = enemy, rank, dist
-				end
+		if IsAliveEnemy(enemy, now) and string.find(enemy.Name, name, 1, true) then
+			local part = enemy.HumanoidRootPart
+			local rank = enemy.Name == name and 1 or 2
+			local dist = (root.Position - part.Position).Magnitude
+			if rank < bestRank or (rank == bestRank and dist < bestDist) then
+				best, bestRank, bestDist = enemy, rank, dist
 			end
 		end
 	end
@@ -561,12 +641,49 @@ local function Patrol(root, enemyName)
 	NotifyEvery("patrol", 20, "farm", "Searching for " .. enemyName .. "...", 3)
 	local center = GetSpawnPosition(enemyName) or root.Position
 	patrolAngle = (patrolAngle + 1.5) % (math.pi * 2)
-	local offset = Vector3.new(math.cos(patrolAngle) * 15, 5, math.sin(patrolAngle) * 15)
+	local offset = Vector3.new(math.cos(patrolAngle) * 15, 8, math.sin(patrolAngle) * 15)
 	patrolTween = TweenService:Create(root, TweenInfo.new(CONFIG.PatrolSpeed, Enum.EasingStyle.Linear), { CFrame = CFrame.new(center + offset) })
 	patrolTween:Play()
 end
 
-local function Farm(root)
+-- Stands at safe height above NPC while keeping hitbox expanded; auto-calibrates closer only if needed
+local function EngageTarget(root, target, tool)
+	local targetHum = target:FindFirstChildOfClass("Humanoid")
+	local now = os.clock()
+
+	if target ~= lastTarget then
+		lastTarget = target
+		lastTargetHp = targetHum and targetHum.Health or 0
+		lastTargetDmgTime = now
+		hoverAdjustment = 0
+		lastAdjustTime = now
+	elseif targetHum then
+		if targetHum.Health < lastTargetHp then
+			lastTargetHp = targetHum.Health
+			lastTargetDmgTime = now
+		else
+			local elapsed = now - lastTargetDmgTime
+			if elapsed >= 6 then
+				enemyIgnore[target] = now + 12
+				lastTarget = nil
+				NotifyEvery("skipmob", 5, "farm", "NPC took no damage, switching target", 2)
+				return
+			elseif elapsed >= 1.5 and now - lastAdjustTime >= 0.4 then
+				lastAdjustTime = now
+				hoverAdjustment = math.min(hoverAdjustment + 0.8, math.max(CONFIG.FarmHeight - 3.0, 0))
+			end
+		end
+	end
+
+	local targetRoot = target.HumanoidRootPart
+	local effectiveHeight = math.max(CONFIG.FarmHeight - hoverAdjustment, 3.0)
+	local safeAbove = targetRoot.Position + Vector3.new(0, effectiveHeight, 0.8)
+	root.CFrame = CFrame.lookAt(safeAbove, targetRoot.Position)
+	root.AssemblyLinearVelocity = Vector3.zero
+	Attack(tool)
+end
+
+local function FarmLevel(root)
 	local quest = CONFIG.QuestMode == "Manual" and CONFIG.ManualQuest or GetBestQuest()
 	if not quest then return end
 	StartQuest(quest)
@@ -591,118 +708,254 @@ local function Farm(root)
 		return
 	end
 	StopPatrol()
+	EngageTarget(root, target, tool)
+end
 
-	local targetHum = target:FindFirstChildOfClass("Humanoid")
-	local now = os.clock()
-	if target ~= lastTarget then
-		lastTarget = target
-		lastTargetHp = targetHum and targetHum.Health or 0
-		lastTargetDmgTime = now
-	elseif targetHum then
-		if targetHum.Health < lastTargetHp then
-			lastTargetHp = targetHum.Health
-			lastTargetDmgTime = now
-		elseif now - lastTargetDmgTime >= 5 then
-			-- Temporarily skip an NPC that takes zero damage for 5 seconds
-			enemyIgnore[target] = now + 15
-			lastTarget = nil
-			NotifyEvery("skipmob", 5, "farm", "NPC took no damage, switching target", 2)
-			return
+local function FarmBoss(root)
+	if not CONFIG.SelectedBoss then
+		NotifyEvery("noboss_sel", 15, "boss", "Select a boss in Autofarm -> Boss Farm", 3)
+		return
+	end
+
+	local bossQuest = nil
+	for _, q in ipairs(GetBossList()) do
+		if q.Enemy == CONFIG.SelectedBoss then
+			bossQuest = q
+			break
 		end
 	end
 
-	local targetRoot = target.HumanoidRootPart
-	local hitPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso") or targetRoot
-	local useBehind = CONFIG.FarmPosition == "Behind" or (now - lastTargetDmgTime >= 2)
-
-	if useBehind then
-		local behind = hitPart.Position - targetRoot.CFrame.LookVector * 3.5 + Vector3.new(0, 0.5, 0)
-		root.CFrame = CFrame.lookAt(behind, hitPart.Position)
+	if bossQuest and CONFIG.TakeBossQuest and GetValue("Level", 1) >= bossQuest.LevelReq then
+		StartQuest(bossQuest)
 	else
-		-- Slight Z offset prevents CFrame.lookAt collinearity/gimbal lock directly over the target
-		local above = hitPart.Position + Vector3.new(0, CONFIG.FarmHeight, 1.5)
-		root.CFrame = CFrame.lookAt(above, hitPart.Position)
+		currentEnemyName = CONFIG.SelectedBoss
 	end
-	root.AssemblyLinearVelocity = Vector3.zero
-	Attack(tool)
+
+	local target = FindEnemy(CONFIG.SelectedBoss, root)
+	if not target then
+		lastTarget = nil
+		local spawnPos = GetSpawnPosition(CONFIG.SelectedBoss)
+		if spawnPos then
+			StopPatrol()
+			root.CFrame = CFrame.new(spawnPos + Vector3.new(0, 25, 0))
+			root.AssemblyLinearVelocity = Vector3.zero
+		else
+			Patrol(root, CONFIG.SelectedBoss)
+		end
+		NotifyEvery("waitboss", 15, "boss", "Waiting for boss: " .. CONFIG.SelectedBoss, 3)
+		return
+	end
+
+	StopPatrol()
+	if CONFIG.ExpandHitbox then ApplyHitbox(target) end
+	EngageTarget(root, target, EquipTool())
 end
 
--- ================= AUTO FRUIT (ToolTip = "Devil Fruit") =================
-local function IsHeld(tool)
-	local parent = tool.Parent
-	while parent and parent ~= workspace do
-		if parent:FindFirstChildOfClass("Humanoid") then return true end
-		parent = parent.Parent
-	end
-	return false
-end
+local function KillAura(root)
+	if not killAuraOrigin then killAuraOrigin = root.Position end
+	local enemies = workspace:FindFirstChild("Enemies")
+	if not enemies then return end
 
-local function FindFruit(root)
-	local best, bestPart, bestDist = nil, nil, math.huge
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if obj:IsA("Tool") and obj.ToolTip == "Devil Fruit" and not IsHeld(obj) then
-			local part = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
-			if part and part:IsA("BasePart") then
+	local now = os.clock()
+	local best, bestDist = nil, math.huge
+	for _, enemy in ipairs(enemies:GetChildren()) do
+		if IsAliveEnemy(enemy, now) then
+			local part = enemy.HumanoidRootPart
+			if (part.Position - killAuraOrigin).Magnitude <= CONFIG.KillAuraRange then
+				if CONFIG.ExpandHitbox then ApplyHitbox(enemy) end
 				local dist = (root.Position - part.Position).Magnitude
-				if dist < bestDist then best, bestPart, bestDist = obj, part, dist end
+				if dist < bestDist then
+					best, bestDist = enemy, dist
+				end
 			end
 		end
 	end
-	return best, bestPart, bestDist
+
+	if not best then
+		lastTarget = nil
+		NotifyEvery("killaura_wait", 15, "farm", "Kill Aura: waiting for nearby mobs", 3)
+		return
+	end
+
+	StopPatrol()
+	currentEnemyName = best.Name
+	EngageTarget(root, best, EquipTool())
 end
 
-local function ClearFruit()
-	if fruitTween then fruitTween:Cancel() end
-	if fruitBillboard then fruitBillboard:Destroy() end
-	fruitTarget, fruitTween, fruitBillboard = nil, nil, nil
+-- ================= STAT =================
+local function AutoStats()
+	if os.clock() - lastStats < 2 then return end
+	lastStats = os.clock()
+	local points = GetValue("AvailablePoints", 0)
+	if points <= 0 then return end
+
+	local level = GetValue("Level", 1)
+	local maxStat = math.max(750, level)
+	local selected = {}
+	for _, stat in ipairs(STATS) do
+		if CONFIG.Stats[stat.Key] and GetValue(stat.Key, 1) < maxStat then
+			table.insert(selected, stat)
+		end
+	end
+	if #selected == 0 then
+		NotifyEvery("nostat", 30, "stats", "No stat selected (or already maxed)", 3)
+		return
+	end
+
+	local remote = Remotes:FindFirstChild("RequestAddStat")
+	if not remote then return end
+	local share = math.floor(points / #selected)
+	local extra = points % #selected
+	for i, stat in ipairs(selected) do
+		local amount = share + (i <= extra and 1 or 0)
+		if amount > 0 then
+			remote:FireServer(stat.Key, amount)
+			Notify("stats", ("+%d points into %s"):format(amount, stat.Label), 2.5)
+		end
+	end
 end
 
-local function AutoFruit(root)
-	if os.clock() - lastFruitCheck < 0.5 then return fruitTarget ~= nil end
-	lastFruitCheck = os.clock()
+-- ================= FARM OTHER (ENCHANTMENT, OBSERVATION, CHEST) =================
+local function SpamEnchantmentKey()
+	if os.clock() - lastBusoSpam < CONFIG.BusoSpamDelay then return end
+	lastBusoSpam = os.clock()
 
-	local tool, part, dist = FindFruit(root)
-	if not tool then
-		if fruitTarget then Notify("fruit", "Fruit collected or disappeared. Returning to farm", 3) end
-		ClearFruit()
+	if okVIM and VirtualInputManager then
+		local sent = pcall(function()
+			VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.J, false, game)
+			task.delay(0.04, function()
+				pcall(VirtualInputManager.SendKeyEvent, VirtualInputManager, false, Enum.KeyCode.J, false, game)
+			end)
+		end)
+		if sent then return end
+	end
+
+	local remote = Remotes:FindFirstChild("EquipBuso")
+	if remote then remote:FireServer() end
+end
+
+local function EnsureBuso()
+	if os.clock() - lastBuso < 1.5 then return end
+	local has = LocalPlayer:FindFirstChild("HasBuso")
+	if not (has and has.Value) then return end
+	local buso = LocalPlayer:FindFirstChild("Buso")
+	if buso and buso.Value then return end
+	if not GetRoot() then return end
+	lastBuso = os.clock()
+	local remote = Remotes:FindFirstChild("EquipBuso")
+	if remote then remote:FireServer() end
+end
+
+task.spawn(function()
+	local remote = Remotes:WaitForChild("DisableKen", 10)
+	if remote then
+		remote.OnClientEvent:Connect(function(seconds)
+			seconds = tonumber(seconds) or 5
+			kenPausedUntil = os.clock() + seconds + 0.5
+			if seconds > 0 then Notify("ken", ("Ken depleted! Waiting %ds"):format(math.ceil(seconds)), 3) end
+		end)
+	end
+end)
+
+local function EnsureKen()
+	if os.clock() < kenPausedUntil or os.clock() - lastKen < 1.2 then return end
+	if LocalPlayer:GetAttribute("KenUnlocked") ~= true then return end
+	if LocalPlayer:GetAttribute("KenActive") == true then return end
+	if LocalPlayer:GetAttribute("KenRaidDisabled") == true then
+		NotifyEvery("kenraid", 30, "ken", "Ken disabled inside raid", 3)
+		return
+	end
+	if not GetRoot() then return end
+	lastKen = os.clock()
+	local remote = Remotes:FindFirstChild("CommE")
+	if remote then remote:FireServer("Ken", true) end
+end
+
+local function HasHakiEnhancement(enemy)
+	if not enemy then return false end
+	for _, key in ipairs(HAKI_MARKERS) do
+		if enemy:GetAttribute(key) == true then return true end
+	end
+	for _, obj in ipairs(enemy:GetDescendants()) do
+		for _, key in ipairs(HAKI_MARKERS) do
+			if obj.Name == key then
+				if obj:IsA("BoolValue") then
+					if obj.Value == true then return true end
+				else
+					return true
+				end
+			end
+		end
+	end
+	local darkLimbs = 0
+	for _, limbName in ipairs({ "Right Arm", "Left Arm", "RightHand", "LeftHand", "RightLowerArm", "LeftLowerArm" }) do
+		local limb = enemy:FindFirstChild(limbName)
+		if limb and limb:IsA("BasePart") then
+			local c = limb.Color
+			local hakiMat = limb.Material == Enum.Material.Metal or limb.Material == Enum.Material.Neon or limb.Material == Enum.Material.ForceField
+			if hakiMat and c.R < 0.16 and c.G < 0.16 and c.B < 0.16 then
+				darkLimbs += 1
+			end
+		end
+	end
+	return darkLimbs >= 2
+end
+
+local function FindKenTarget(root)
+	local enemies = workspace:FindFirstChild("Enemies")
+	if not enemies then return nil end
+	local now = os.clock()
+	local bestHaki, bestHakiDist = nil, math.huge
+	local bestAny, bestAnyDist = nil, math.huge
+
+	for _, enemy in ipairs(enemies:GetChildren()) do
+		if IsAliveEnemy(enemy, now) then
+			local dist = (root.Position - enemy.HumanoidRootPart.Position).Magnitude
+			if HasHakiEnhancement(enemy) then
+				if dist < bestHakiDist then bestHaki, bestHakiDist = enemy, dist end
+			elseif CONFIG.KenFallbackAny and dist < bestAnyDist then
+				bestAny, bestAnyDist = enemy, dist
+			end
+		end
+	end
+	return bestHaki or bestAny
+end
+
+local function AutoKenFarm(root)
+	if LocalPlayer:GetAttribute("KenUnlocked") ~= true then
+		NotifyEvery("kenlock", 30, "ken", "Observation (Ken) is not unlocked yet", 3)
 		return false
 	end
 
-	if tool ~= fruitTarget then
-		ClearFruit()
-		fruitTarget = tool
-		Notify("fruit", tool.Name .. " spawned! Going to grab it...", 6)
+	EnsureKen()
 
-		fruitBillboard = Instance.new("BillboardGui")
-		fruitBillboard.Size = UDim2.fromOffset(200, 60)
-		fruitBillboard.StudsOffset = Vector3.new(0, 3, 0)
-		fruitBillboard.AlwaysOnTop = true
-		fruitBillboard.Adornee = part
-		fruitBillboard.Parent = PlayerGui
-
-		local label = Instance.new("TextLabel")
-		label.Name = "Label"
-		label.Size = UDim2.fromScale(1, 1)
-		label.BackgroundTransparency = 1
-		label.TextColor3 = Color3.fromRGB(255, 50, 50)
-		label.TextStrokeTransparency = 0
-		label.Font = Enum.Font.GothamBold
-		label.TextSize = 16
-		label.Parent = fruitBillboard
+	local target = FindKenTarget(root)
+	if not target then
+		NotifyEvery("nokennpc", 15, "ken", "No NPC with Haki Enhancement found", 3)
+		return true
 	end
-
-	fruitBillboard.Label.Text = tool.Name .. "\nDistance: " .. math.floor(dist) .. " studs"
 
 	StopPatrol()
-	if not fruitTween or fruitTween.PlaybackState ~= Enum.PlaybackState.Playing then
-		local duration = math.max(dist / CONFIG.FruitSpeed, 0.1)
-		fruitTween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), { CFrame = part.CFrame })
-		fruitTween:Play()
+	local targetRoot = target.HumanoidRootPart
+	local maxDodges = GetValue("InstinctMaxDodges", 0)
+	local dodges = GetValue("InstinctDodges", 0)
+	local outOfDodges = maxDodges > 0 and dodges <= 0
+	local kenReady = LocalPlayer:GetAttribute("KenActive") == true and os.clock() >= kenPausedUntil and not outOfDodges
+
+	if not kenReady then
+		-- Fly high up out of NPC range while waiting for Ken dodges to recover
+		local waitPos = targetRoot.Position + Vector3.new(0, 45, 0.8)
+		root.CFrame = CFrame.lookAt(waitPos, targetRoot.Position)
+	else
+		-- Teleport directly in front of the Haki NPC so its attacks hit you
+		local frontPos = targetRoot.Position + targetRoot.CFrame.LookVector * 3.2 + Vector3.new(0, 0.5, 0)
+		root.CFrame = CFrame.lookAt(frontPos, targetRoot.Position)
 	end
+	root.AssemblyLinearVelocity = Vector3.zero
 	return true
 end
 
--- ================= AUTO CHEST (Workspace.Chests) =================
+-- Chest Farm
 local chestTarget, chestArrived, chestCount = nil, 0, 0
 local chestVisited = setmetatable({}, { __mode = "k" })
 
@@ -727,12 +980,12 @@ local function AutoChest(root)
 	if not chestTarget then
 		chestTarget = FindChest(root)
 		if not chestTarget then
-			NotifyEvery("nochest", 30, "chest", "No chests available. Returning to farm", 3)
+			NotifyEvery("nochest", 30, "chest", "No chests available right now", 3)
 			return false
 		end
 		chestArrived = os.clock()
 		chestCount += 1
-		NotifyEvery("chest", 4, "chest", "Chests visited: " .. chestCount, 2)
+		NotifyEvery("chest", 4, "chest", "Chests collected: " .. chestCount, 2)
 	end
 	StopPatrol()
 	root.CFrame = chestTarget.CFrame + Vector3.new(0, 1, 0)
@@ -740,806 +993,79 @@ local function AutoChest(root)
 	return true
 end
 
--- ================= AUTO STATS =================
-local function AutoStats()
-	if os.clock() - lastStats < 2 then return end
-	lastStats = os.clock()
-	local points = GetValue("AvailablePoints", 0)
-	if points <= 0 then return end
-
-	local level = GetValue("Level", 1)
-	local maxStat = math.max(750, level)
-	local selected = {}
-	for _, name in ipairs(STATS) do
-		if CONFIG.Stats[name] and GetValue(name, 1) < maxStat then
-			table.insert(selected, name)
+-- ================= SHOP HELPERS =================
+local function OwnsFightingStyle(styleName)
+	local lower = string.lower(styleName)
+	for _, tool in ipairs(GetTools()) do
+		if string.find(string.lower(tool.Name), lower, 1, true) then
+			return true
 		end
-	end
-	if #selected == 0 then
-		NotifyEvery("nostat", 30, "stats", "No stat selected (or already maxed)", 3)
-		return
-	end
-
-	local remote = Remotes:FindFirstChild("RequestAddStat")
-	if not remote then return end
-	local share = math.floor(points / #selected)
-	local extra = points % #selected
-	for i, name in ipairs(selected) do
-		local amount = share + (i <= extra and 1 or 0)
-		if amount > 0 then
-			remote:FireServer(name, amount)
-			Notify("stats", ("+%d points into %s"):format(amount, name), 3)
-		end
-	end
-end
-
--- ================= AUTO SPIN FRUIT =================
-local function AutoSpin()
-	if spinBusy or os.clock() < nextSpin then return end
-	local remote = Remotes:FindFirstChild("BFRandom")
-	if not remote then return end
-	spinBusy = true
-	task.spawn(function()
-		local wait = 10
-		local ok, info = pcall(remote.InvokeServer, remote, "Info")
-		if ok and type(info) == "table" and info.Status == "Success" then
-			if info.Cooldown > 0 then
-				spinStatus = "wait " .. info.Time
-				wait = math.min(info.Cooldown, 30)
-			elseif CONFIG.AutoSpin then
-				local bought, result = pcall(remote.InvokeServer, remote, "Buy")
-				local status = bought and type(result) == "table" and result.Status
-				if status == "Success" then
-					spinStatus = "spun"
-					Notify("fruit", "Fruit spun successfully!", 5)
-				elseif status == "NoMoney" then
-					spinStatus = "no Beli (costs $" .. info.Cost .. ")"
-					wait = 60
-					NotifyEvery("spinmoney", 60, "fruit", "Not enough Beli to spin (costs $" .. info.Cost .. ")", 4)
-				else
-					spinStatus = "retrying"
-				end
-			end
-		end
-		nextSpin = os.clock() + wait
-		spinBusy = false
-	end)
-end
-
--- ================= CODES / STYLES / PUZZLES =================
-local function CallRemote(remote, ...)
-	if not remote then return false end
-	if remote:IsA("RemoteFunction") then
-		return pcall(remote.InvokeServer, remote, ...)
-	elseif remote:IsA("RemoteEvent") then
-		return pcall(remote.FireServer, remote, ...)
 	end
 	return false
 end
 
-local function RedeemCodes()
-	if codesRunning then return end
-	local remote = Remotes:FindFirstChild("CODES")
-	if not remote then
-		Notify("info", "CODES remote not found")
+local function BuyAbility(abilityKey, displayName, price)
+	local owned = LocalPlayer:FindFirstChild("Has" .. abilityKey)
+	if owned and owned.Value then
+		Notify("shop", "You already own " .. displayName, 3)
 		return
 	end
-	codesRunning = true
-	Notify("shop", "Redeeming codes...", 3)
-	task.spawn(function()
-		local redeemed = 0
-		for _, code in ipairs(CODES) do
-			if not CONFIG.AutoCodes then break end
-			local ok, success, reason = pcall(remote.InvokeServer, remote, "redeemcode", code)
-			if ok and success then
-				redeemed += 1
-				Notify("shop", "Code redeemed: " .. code)
-			elseif ok and reason ~= "ALREADY_REDEEMED" then
-				Notify("info", code .. ": " .. tostring(reason), 3)
-			end
-			task.wait(1.2)
-		end
-		Notify("shop", ("Codes finished (%d new)"):format(redeemed), 4)
-		codesRunning = false
-	end)
-end
-
-local function AutoStyles()
-	if os.clock() - lastStyles < 10 then return end
-	lastStyles = os.clock()
-	task.spawn(function()
-		for _, style in ipairs({ "Black Leg", "Water Kung Fu", "Electric", "Bisento" }) do
-			local ok, result = CallRemote(Remotes:FindFirstChild("BuyFightingStyle"), style)
-			if ok and result == true then Notify("shop", "Style purchased: " .. style, 5) end
-		end
-	end)
-end
-
-local function AutoPuzzles()
-	if os.clock() - lastPuzzle < 5 then return end
-	lastPuzzle = os.clock()
-	task.spawn(CallRemote, Remotes:FindFirstChild("PuzzleInteract"))
-end
-
--- ================= AUTO BOUNTY =================
-local bountyTarget, bountyStarted = nil, 0
-local bountyIgnore = {}
-
-local function GetPlayerLevel(player)
-	local level = player:FindFirstChild("Level")
-	return level and level.Value or nil
-end
-
-local function IsValidTarget(player)
-	if player == LocalPlayer or player.Parent ~= Players then return false end
-	if (bountyIgnore[player] or 0) > os.clock() then return false end
-	if player:GetAttribute("PvPOff") == true then return false end
-	local marines = LocalPlayer.Team and LocalPlayer.Team.Name == "Marines"
-	if marines and player.Team == LocalPlayer.Team then return false end
-	local level = GetPlayerLevel(player)
-	if not level or level > GetValue("Level", 1) + CONFIG.BountyMaxAbove then return false end
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 or not char:FindFirstChild("HumanoidRootPart") then return false end
-	return not char:FindFirstChildOfClass("ForceField")
-end
-
-local function FindBountyTarget(root)
-	local best, bestDist = nil, math.huge
-	for _, player in ipairs(Players:GetPlayers()) do
-		if IsValidTarget(player) then
-			local dist = (root.Position - player.Character.HumanoidRootPart.Position).Magnitude
-			if dist < bestDist then best, bestDist = player, dist end
-		end
-	end
-	return best
-end
-
-local function DropBountyTarget(reason)
-	if bountyTarget then
-		if reason then Notify("bounty", bountyTarget.Name .. ": " .. reason, 3) end
-		bountyIgnore[bountyTarget] = os.clock() + CONFIG.BountyIgnoreTime
-		bountyTarget = nil
-	end
-end
-
-local lastPvP = 0
-local function EnablePvP()
-	if LocalPlayer:GetAttribute("PvPOff") ~= true or os.clock() - lastPvP < 8 then return end
-	lastPvP = os.clock()
-	local remote = Remotes:FindFirstChild("COMBAT")
-	if not remote then return end
-	task.spawn(function()
-		local ok, accepted = pcall(remote.InvokeServer, remote, "DisablePvp")
-		if ok and accepted then Notify("bounty", "Enabling PvP...") end
-	end)
-end
-
--- ================= AUTO SKILLS (all tools via each skill's Remote) =================
-local skillsBusy = false
-local skillNextUse = setmetatable({}, { __mode = "k" })
-
-local function SkillSupported(data)
-	if type(data) ~= "table" then return false end
-	if data.Flight or data.SuperhumanDash or data.DragonTalonDash or data.DashDragon then return false end
-	if type(data.Dash) == "table" and data.Dash.Enabled == true then return false end
-	if data.RequireTransformation == true then return false end
-	return true
-end
-
-local function GetSkillRemote(tool, data)
-	local remote = data.Remote or tool:FindFirstChild("RemoteEvent")
-	if remote and remote:IsA("RemoteEvent") then return remote end
-	return nil
-end
-
-local function SkillReady(tool, key, data)
-	if not SkillSupported(data) or not GetSkillRemote(tool, data) then return false end
-	local own = skillNextUse[tool]
-	if own and (own[key] or 0) > os.clock() then return false end
-	local cd = tool:GetAttribute("Cooldown_" .. key)
-	if cd and tick() < cd then return false end
-	local mastery = tool:FindFirstChild("Mastery")
-	if mastery and mastery.Value < (data.RequiredMastery or 0) then return false end
-	local energy = LocalPlayer:FindFirstChild("Energy")
-	if energy and energy.Value < (data.EnergyCost or 0) then return false end
-	return true
-end
-
-local function GetReadySkills(tool, config)
-	local order, seen = {}, {}
-	for _, key in ipairs(config.SkillOrder or {}) do
-		if config.Skills[key] and not seen[key] then
-			seen[key] = true
-			table.insert(order, key)
-		end
-	end
-	local rest = {}
-	for key in pairs(config.Skills) do
-		if not seen[key] then table.insert(rest, key) end
-	end
-	table.sort(rest)
-	for _, key in ipairs(rest) do table.insert(order, key) end
-
-	local ready = {}
-	for _, key in ipairs(order) do
-		if SkillReady(tool, key, config.Skills[key]) then table.insert(ready, key) end
-	end
-	return ready
-end
-
-local function GetAimInfo(root, char, targetRoot)
-	local hand = char:FindFirstChild("RightHand") or char:FindFirstChild("Right Arm")
-	local handPos = hand and hand.Position or root.Position
-	local aim = targetRoot.Position + targetRoot.AssemblyLinearVelocity * CONFIG.AimbotPrediction
-	local dir = aim - handPos
-	if dir.Magnitude < 0.01 then dir = root.CFrame.LookVector end
-	return dir.Unit, handPos, aim
-end
-
-local function FireSkill(tool, key, data, targetPlayer)
-	local remote = GetSkillRemote(tool, data)
-	local root, char = GetRoot()
-	if not remote or not root then return end
-	local targetRoot = targetPlayer.Character and targetPlayer.Character:FindFirstChild("HumanoidRootPart")
-	if not targetRoot then return end
-
-	local id = data.Identifier or key
-	local sendLook = data.SendLook == true or data.SendMouse == true
-	local look, handPos, aim = GetAimInfo(root, char, targetRoot)
-	root.CFrame = CFrame.lookAt(root.Position, Vector3.new(aim.X, root.Position.Y, aim.Z))
-
-	local actionTime = tonumber(data.ActionTime) or 0
-
-	if data.Holdable then
-		local mode = data.RemoteMode or "Release"
-		local holdTime = math.min(CONFIG.SkillHold, tonumber(data.MaxHoldTime) or CONFIG.SkillHold)
-		if mode == "Start" or mode == "Both" then
-			if sendLook then remote:FireServer(id, true, look, handPos) else remote:FireServer(id, true, nil, handPos) end
-		end
-		local started = os.clock()
-		while os.clock() - started < holdTime do
-			if not bountyTarget or not targetRoot.Parent then break end
-			if sendLook then
-				look, handPos = GetAimInfo(root, char, targetRoot)
-				remote:FireServer(id, "update", look)
-			end
-			task.wait(0.03)
-		end
-		look, handPos = GetAimInfo(root, char, targetRoot)
-		if data.UseCancelHold then
-			remote:FireServer("CancelHold", sendLook and look or nil)
-		elseif mode == "Release" or mode == "Both" then
-			if sendLook then remote:FireServer(id, false, look, handPos) else remote:FireServer(id, false, nil, handPos) end
-		end
-	else
-		if sendLook then remote:FireServer(id, look, handPos) else remote:FireServer(id, nil, handPos) end
-	end
-
-	skillNextUse[tool] = skillNextUse[tool] or {}
-	skillNextUse[tool][key] = os.clock() + actionTime + math.max(tonumber(data.Cooldown) or 1, 0.5)
-	task.wait(math.clamp(actionTime, 0.15, 1.5))
-end
-
-local function UseSkills()
-	if skillsBusy then return end
-	skillsBusy = true
-	task.spawn(function()
-		local ok, err = pcall(function()
-			for _, tool in ipairs(GetTools()) do
-				if not CONFIG.AutoSkills or not bountyTarget then break end
-				local config = GetToolSkillConfig(tool)
-				if config then
-					local ready = GetReadySkills(tool, config)
-					if #ready > 0 then
-						local _, char, hum = GetRoot()
-						if not hum then break end
-						if tool.Parent ~= char then
-							hum:EquipTool(tool)
-							task.wait(0.2)
-						end
-						for _, key in ipairs(ready) do
-							if not CONFIG.AutoSkills or not bountyTarget or not GetRoot() then break end
-							if tool.Parent == LocalPlayer.Character then
-								FireSkill(tool, key, config.Skills[key], bountyTarget)
-							end
-						end
-					end
-				end
-			end
-		end)
-		if not ok then warn("[AutoSkills]", err) end
-		skillsBusy = false
-	end)
-end
-
-local function AutoBounty(root)
-	if LocalPlayer:GetAttribute("PvPOff") == true then
-		NotifyEvery("pvpoff", 20, "bounty", "PvP is off, waiting to enable", 3)
-		return false
-	end
-	if bountyTarget then
-		local hum = bountyTarget.Character and bountyTarget.Character:FindFirstChildOfClass("Humanoid")
-		if hum and hum.Health <= 0 then
-			Notify("bounty", bountyTarget.Name .. " was defeated")
-			DropBountyTarget()
-		elseif os.clock() - bountyStarted > CONFIG.BountyTimeout then
-			DropBountyTarget("timed out, switching target")
-		elseif not IsValidTarget(bountyTarget) then
-			DropBountyTarget("invalid target, switching target")
-		end
-	end
-	if not bountyTarget then
-		bountyTarget = FindBountyTarget(root)
-		if not bountyTarget then
-			NotifyEvery("notarget", 30, "bounty", "No targets available", 3)
-			return false
-		end
-		bountyStarted = os.clock()
-		Notify("bounty", ("Target: %s (Lv %d)"):format(bountyTarget.Name, GetPlayerLevel(bountyTarget)))
-	end
-	StopPatrol()
-	local targetRoot = bountyTarget.Character.HumanoidRootPart
-	local position = targetRoot.Position + Vector3.new(0, CONFIG.BountyHeight, 1.5)
-	root.CFrame = CFrame.lookAt(position, targetRoot.Position)
-	root.AssemblyLinearVelocity = Vector3.zero
-
-	if CONFIG.AutoSkills and not skillsBusy then UseSkills() end
-	if not skillsBusy then Attack(EquipTool()) end
-	return true
-end
-
--- ================= FLEE ON LOW HEALTH =================
-local fleeing, fleePos, fleeReturn = false, nil, nil
-
-local function HandleFlee(root, hum)
-	if not hum or hum.MaxHealth <= 0 then return false end
-	local ratio = hum.Health / hum.MaxHealth
-	local percent = math.floor(ratio * 100)
-
-	if not fleeing then
-		if not (CONFIG.AutoBounty and CONFIG.BountyFlee) or ratio >= CONFIG.FleePercent / 100 then
-			return false
-		end
-		fleeing = true
-		fleeReturn = root.CFrame
-		fleePos = Vector3.new(root.Position.X, CONFIG.FleeHeight, root.Position.Z)
-		DropBountyTarget()
-		StopPatrol()
-		Notify("bounty", ("Health at %d%%! Fleeing to %s studs"):format(percent, Fmt(CONFIG.FleeHeight)), 4)
-	elseif ratio >= CONFIG.RecoverPercent / 100 then
-		fleeing = false
-		root.CFrame = fleeReturn
-		root.AssemblyLinearVelocity = Vector3.zero
-		Notify("bounty", ("Health recovered (%d%%). Returning to bounty"):format(percent), 4)
-		return false
-	end
-
-	root.CFrame = CFrame.new(fleePos)
-	root.AssemblyLinearVelocity = Vector3.zero
-	NotifyEvery("fleeinfo", 10, "bounty", ("Recovering health: %d%% / %d%%"):format(percent, CONFIG.RecoverPercent), 2)
-	return true
-end
-
-Players.PlayerRemoving:Connect(function(player)
-	bountyIgnore[player] = nil
-	if bountyTarget == player then bountyTarget = nil end
-end)
-
--- ================= AUTO BUY SWORDS =================
-local swordOwned, swordBusy, lastSword = {}, false, 0
-
-local function AutoSwords()
-	if swordBusy or os.clock() - lastSword < 3 then return end
-	lastSword = os.clock()
-	local remote = Remotes:FindFirstChild("SwordDealerRequest")
-	if not remote then return end
-	for _, sword in ipairs(SWORDS) do
-		local name, price = sword[1], sword[2]
-		if CONFIG.Swords[name] and not swordOwned[name] and GetBeli() >= price then
-			swordBusy = true
-			task.spawn(function()
-				local ok, result = pcall(remote.InvokeServer, remote, "Buy", name)
-				local status = ok and type(result) == "table" and result.Status
-				if status == "Success" then
-					swordOwned[name] = true
-					Notify("shop", name .. " purchased for $" .. Fmt(price), 5)
-				elseif status == "Already" then
-					swordOwned[name] = true
-					Notify("shop", "You already own " .. name, 3)
-				end
-				swordBusy = false
-			end)
-			return
-		end
-	end
-end
-
--- ================= ABILITIES / HAKI =================
-local abilityBusy, lastAbility, lastKenBuy = false, 0, 0
-local lastBuso, lastKen, kenPausedUntil = 0, 0, 0
-
-local function AutoAbilities()
-	if abilityBusy or os.clock() - lastAbility < 3 then return end
-	lastAbility = os.clock()
 	local remote = Remotes:FindFirstChild("AbilityTeacherRequest")
-	if not remote then return end
-	for _, a in ipairs(ABILITIES) do
-		local name, price = a[1], a[2]
-		local owned = LocalPlayer:FindFirstChild("Has" .. name)
-		if CONFIG.AbilityList[name] and not (owned and owned.Value) and GetBeli() >= price then
-			abilityBusy = true
-			Notify("shop", ("Buying %s ($%s)..."):format(name, Fmt(price)), 2)
-			task.spawn(function()
-				local ok, result = pcall(remote.InvokeServer, remote, "Buy", name)
-				local status = ok and type(result) == "table" and result.Status
-				if status == "Success" then
-					Notify("shop", name .. " purchased for $" .. Fmt(price), 5)
-				elseif status == "Already" then
-					Notify("shop", "You already own " .. name, 3)
-				elseif status == "NoMoney" then
-					Notify("shop", "Not enough Beli for " .. name, 3)
-				elseif status then
-					Notify("info", name .. ": " .. tostring(status), 3)
-				end
-				abilityBusy = false
-			end)
-			return
-		end
-	end
-end
-
-local function AutoKenBuy()
-	if os.clock() - lastKenBuy < 5 then return end
-	lastKenBuy = os.clock()
-	if LocalPlayer:GetAttribute("KenUnlocked") == true then return end
-	if GetValue("Level", 1) < KEN_LEVEL then
-		NotifyEvery("kenlevel", 60, "ken", "Ken: requires level " .. KEN_LEVEL, 3)
-		return
-	end
-	if LocalPlayer:GetAttribute("KilledSaberExpert") ~= true then
-		NotifyEvery("kensaber", 60, "ken", "Ken: defeat Saber Expert first", 3)
-		return
-	end
-	if GetBeli() < KEN_PRICE then
-		NotifyEvery("kenmoney", 60, "ken", "Ken: missing $" .. Fmt(KEN_PRICE - GetBeli()), 3)
-		return
-	end
-	local remote = Remotes:FindFirstChild("COMMMMMM")
-	if not remote then return end
-	task.spawn(function()
-		local ok, result = pcall(remote.InvokeServer, remote, "KenTalk", "Buy")
-		if ok and result == 0 then Notify("ken", "Ken (Observation) purchased!", 5) end
-	end)
-end
-
-local function AutoBuso()
-	if os.clock() - lastBuso < 1.5 then return end
-	local has = LocalPlayer:FindFirstChild("HasBuso")
-	if not (has and has.Value) then return end
-	local buso = LocalPlayer:FindFirstChild("Buso")
-	if buso and buso.Value then return end
-	if not GetRoot() then return end
-	lastBuso = os.clock()
-	local remote = Remotes:FindFirstChild("EquipBuso")
-	if remote then remote:FireServer() end
-end
-
-task.spawn(function()
-	local remote = Remotes:WaitForChild("DisableKen", 10)
-	if remote then
-		remote.OnClientEvent:Connect(function(seconds)
-			seconds = tonumber(seconds) or 5
-			kenPausedUntil = os.clock() + seconds + 0.5
-			if seconds > 0 then Notify("ken", ("Ken broken! Back in %ds"):format(math.ceil(seconds)), 3) end
-		end)
-	end
-end)
-
-local function AutoKen()
-	if os.clock() < kenPausedUntil or os.clock() - lastKen < 1.5 then return end
-	if LocalPlayer:GetAttribute("KenUnlocked") ~= true then return end
-	if LocalPlayer:GetAttribute("KenActive") == true then return end
-	if LocalPlayer:GetAttribute("KenRaidDisabled") == true then
-		NotifyEvery("kenraid", 30, "ken", "Ken disabled inside raid", 3)
-		return
-	end
-	if not GetRoot() then return end
-	lastKen = os.clock()
-	local remote = Remotes:FindFirstChild("CommE")
-	if remote then remote:FireServer("Ken", true) end
-end
-
-local function GetHakiText()
-	local function val(name) local v = LocalPlayer:FindFirstChild(name); return v and v.Value or nil end
-	local function yes(v) return v and "YES" or "NO" end
-
-	local exp = val("HakiExp") or 0
-	local stage = 0
-	for i = #STAGE_EXP, 1, -1 do
-		if exp >= STAGE_EXP[i] then stage = i - 1 break end
-	end
-	local nextExp = STAGE_EXP[stage + 2]
-	local visual = val("BusoVisual")
-	local visualText = (visual == nil or visual < 0) and "auto" or tostring(visual)
-	local color = LocalPlayer:GetAttribute("BusoColor")
-	local data = LocalPlayer:FindFirstChild("Data")
-	local race = data and data:FindFirstChild("Race")
-
-	local kenExp = val("InstinctExp") or 0
-	return table.concat({
-		"BUSO",
-		("  Haki Exp: %s%s"):format(Fmt(exp), nextExp and (" / " .. Fmt(nextExp)) or " (MAX)"),
-		("  Unlocked stage: %d/5  |  Visual: %s"):format(stage, visualText),
-		("  Active: %s  |  Color: %s"):format(yes(val("Buso")), (color and color ~= "") and tostring(color) or "none"),
-		("  Resistance: %d%%"):format(math.floor((1 - (val("BusoResistance") or 1)) * 100 + 0.5)),
-		"",
-		"ABILITIES",
-		("  Geppo: %s  |  Buso: %s  |  FlashStep: %s"):format(yes(val("HasGeppo")), yes(val("HasBuso")), yes(val("HasFlashStep"))),
-		"",
-		"KEN (OBSERVATION)",
-		("  Purchased: %s  |  Active: %s"):format(yes(LocalPlayer:GetAttribute("KenUnlocked")), yes(LocalPlayer:GetAttribute("KenActive"))),
-		("  Saber Expert defeated: %s"):format(yes(LocalPlayer:GetAttribute("KilledSaberExpert"))),
-		("  Ken Exp: %s / 5,000"):format(Fmt(kenExp)),
-		("  Dodges: %s / %s"):format(tostring(val("InstinctDodges") or 0), tostring(val("InstinctMaxDodges") or 0)),
-		("  Vision range: %d studs"):format(math.floor(val("VisionRadius") or 0)),
-		"",
-		("Race: %s  |  Beli: $%s"):format(race and race.Value or "?", Fmt(GetBeli())),
-	}, "\n")
-end
-
-local function WatchValue(name, callback)
-	task.spawn(function()
-		local obj = LocalPlayer:WaitForChild(name, 60)
-		if obj then callback(obj) end
-	end)
-end
-
-WatchValue("Buso", function(v)
-	v.Changed:Connect(function(on)
-		Notify("haki", on and "Buso enabled" or "Buso disabled", 2)
-	end)
-end)
-
-for _, a in ipairs(ABILITIES) do
-	local name = a[1]
-	WatchValue("Has" .. name, function(v)
-		v.Changed:Connect(function(on)
-			if on then Notify("haki", "Ability unlocked: " .. name, 4) end
-		end)
-	end)
-end
-
-do
-	local function stageOf(exp)
-		local stage = 0
-		for i = #STAGE_EXP, 1, -1 do
-			if exp >= STAGE_EXP[i] then stage = i - 1 break end
-		end
-		return stage
-	end
-	WatchValue("HakiExp", function(v)
-		local lastStage = stageOf(v.Value)
-		v.Changed:Connect(function(exp)
-			local stage = stageOf(exp)
-			if stage > lastStage then Notify("haki", ("Buso reached stage %d/5!"):format(stage), 5) end
-			lastStage = stage
-		end)
-	end)
-	WatchValue("InstinctExp", function(v)
-		local lastTick = math.floor(v.Value / 100)
-		v.Changed:Connect(function(exp)
-			local tick = math.floor(exp / 100)
-			if tick > lastTick then Notify("ken", ("Ken Exp: %s / 5,000"):format(Fmt(exp)), 3) end
-			lastTick = tick
-		end)
-	end)
-end
-
-local lastKenActive = LocalPlayer:GetAttribute("KenActive")
-LocalPlayer:GetAttributeChangedSignal("KenActive"):Connect(function()
-	local active = LocalPlayer:GetAttribute("KenActive") == true
-	if active ~= (lastKenActive == true) then
-		Notify("ken", active and "Ken enabled" or "Ken disabled", 2)
-	end
-	lastKenActive = active
-end)
-LocalPlayer:GetAttributeChangedSignal("KenUnlocked"):Connect(function()
-	if LocalPlayer:GetAttribute("KenUnlocked") == true then Notify("ken", "Ken unlocked!", 5) end
-end)
-LocalPlayer:GetAttributeChangedSignal("KilledSaberExpert"):Connect(function()
-	if LocalPlayer:GetAttribute("KilledSaberExpert") == true then Notify("ken", "Saber Expert defeated!", 4) end
-end)
-
--- ================= AIMBOT / SKILLS (LOCAL MASTERY & COOLDOWN) =================
-local aimTarget = nil
-local savedShiftLock, shiftLockForced = nil, false
-local originalMastery = setmetatable({}, { __mode = "k" })
-
-local function SkillActive()
-	return LocalPlayer:GetAttribute("HoldingSkill") == true
-		or LocalPlayer:GetAttribute("GlobalSkillBusy") == true
-		or LocalPlayer:GetAttribute("CurrentSkill") ~= nil
-end
-
-local function ClearCooldowns()
-	for _, tool in ipairs(GetTools()) do
-		for name in pairs(tool:GetAttributes()) do
-			if string.sub(name, 1, 9) == "Cooldown_" then
-				tool:SetAttribute(name, nil)
-			end
-		end
-	end
-end
-
-local function ApplyMastery()
-	local value = CONFIG.MasteryValue
-	for _, tool in ipairs(GetTools()) do
-		local m = tool:FindFirstChild("Mastery")
-		if m and (m:IsA("NumberValue") or m:IsA("IntValue")) and m.Value ~= value then
-			if originalMastery[tool] == nil then originalMastery[tool] = m.Value end
-			m.Value = value
-		end
-	end
-end
-
-local function RestoreMastery()
-	for tool, original in pairs(originalMastery) do
-		local m = tool.Parent and tool:FindFirstChild("Mastery")
-		if m then m.Value = original end
-	end
-	table.clear(originalMastery)
-end
-
-local function IsAimable(player, root)
-	if player == LocalPlayer or player.Parent ~= Players then return false end
-	if player:GetAttribute("PvPOff") == true then return false end
-	local marines = LocalPlayer.Team and LocalPlayer.Team.Name == "Marines"
-	if marines and player.Team == LocalPlayer.Team then return false end
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local part = char and char:FindFirstChild("HumanoidRootPart")
-	if not hum or hum.Health <= 0 or not part then return false end
-	return (part.Position - root.Position).Magnitude <= CONFIG.AimbotRange
-end
-
-local function FindAimTarget(root)
-	if bountyTarget and IsAimable(bountyTarget, root) then return bountyTarget end
-	local best, bestDist = nil, math.huge
-	for _, player in ipairs(Players:GetPlayers()) do
-		if IsAimable(player, root) then
-			local dist = (player.Character.HumanoidRootPart.Position - root.Position).Magnitude
-			if dist < bestDist then best, bestDist = player, dist end
-		end
-	end
-	return best
-end
-
-local function SetShiftLock(on)
-	if on then
-		if not shiftLockForced then
-			savedShiftLock = LocalPlayer:GetAttribute("GreenShiftLock")
-			shiftLockForced = true
-		end
-		LocalPlayer:SetAttribute("GreenShiftLock", true)
-	elseif shiftLockForced then
-		shiftLockForced = false
-		LocalPlayer:SetAttribute("GreenShiftLock", savedShiftLock)
-	end
-end
-
-local function StopAim()
-	SetShiftLock(false)
-	if aimTarget then
-		aimTarget = nil
-		NotifyEvery("aimlost", 3, "farm", "Aimbot: no target", 2)
-	end
-end
-
-RunService:BindToRenderStep("AutoFarmAimbot", Enum.RenderPriority.Camera.Value + 2, function()
-	if not CONFIG.Aimbot then
-		if shiftLockForced then SetShiftLock(false) end
-		aimTarget = nil
-		return
-	end
-	local cam = workspace.CurrentCamera
-	local root = GetRoot()
-	if not cam or not root or (CONFIG.AimbotOnlySkill and not SkillActive()) then
-		if shiftLockForced then SetShiftLock(false) end
-		aimTarget = nil
-		return
-	end
-	local target = FindAimTarget(root)
-	if not target then
-		StopAim()
-		return
-	end
-	if target ~= aimTarget then
-		aimTarget = target
-		NotifyEvery("aimtarget", 2, "bounty", "Aimbot: aiming at " .. target.Name, 2)
-	end
-	local part = target.Character.HumanoidRootPart
-	local position = part.Position + part.AssemblyLinearVelocity * CONFIG.AimbotPrediction
-	SetShiftLock(true)
-	cam.CFrame = CFrame.lookAt(cam.CFrame.Position, position)
-end)
-
--- ================= CREW =================
-local function CrewAction(action, data)
-	local remote = Remotes:FindFirstChild("CrewRemote")
 	if not remote then
-		Notify("info", "CrewRemote not found")
+		Notify("info", "AbilityTeacherRequest remote not found", 3)
 		return
 	end
-	remote:FireServer(action, data)
+	task.spawn(function()
+		local ok, result = pcall(remote.InvokeServer, remote, "Buy", abilityKey)
+		local status = ok and type(result) == "table" and result.Status
+		if status == "Success" then
+			Notify("shop", displayName .. " purchased for $" .. Fmt(price), 4)
+		elseif status == "Already" then
+			Notify("shop", "You already own " .. displayName, 3)
+		elseif status == "NoMoney" then
+			Notify("shop", ("Not enough Beli for %s ($%s)"):format(displayName, Fmt(price)), 3)
+		else
+			Notify("info", displayName .. ": " .. tostring(status or result), 3)
+		end
+	end)
 end
 
-local function CreateCrew(name, logo)
-	local length = utf8.len(name) or 0
-	if not LocalPlayer.Team or LocalPlayer.Team.Name ~= "Pirates" then
-		Notify("info", "Only Pirates can create a crew")
-	elseif GetValue("Level", 1) < 300 then
-		Notify("info", "Level 300 required")
-	elseif length < 6 or length > 12 then
-		Notify("info", "Name must be 6 to 12 characters")
-	else
-		CrewAction("CREATE", { Name = name, Logo = logo ~= "" and logo or nil })
-		Notify("info", "Crew request sent: " .. name)
+local function BuyStyle(styleName)
+	if OwnsFightingStyle(styleName) then
+		Notify("shop", "You already own " .. styleName, 3)
+		return
 	end
+	local remote = Remotes:FindFirstChild("BuyFightingStyle")
+	if not remote then
+		Notify("info", "BuyFightingStyle remote not found", 3)
+		return
+	end
+	task.spawn(function()
+		local ok, result = CallRemote(remote, styleName)
+		if ok and result == true then
+			Notify("shop", "Purchased fighting style: " .. styleName, 4)
+		else
+			Notify("info", styleName .. ": " .. (ok and tostring(result) or "Failed / Not enough Beli"), 3)
+		end
+	end)
 end
 
-task.spawn(function()
-	local update = Remotes:WaitForChild("CrewUpdate", 10)
-	if update then
-		update.OnClientEvent:Connect(function(action)
-			if action == "CREATED" then
-				Notify("complete", "Crew created!")
-			elseif action == "INVITE" then
-				Notify("info", "You received a crew invite", 6)
-			end
-		end)
-	end
+-- ================= EVENTS & ANTI-AFK =================
+LocalPlayer.Idled:Connect(function()
+	if not CONFIG.AntiAFK or not okVU or not VirtualUser then return end
+	pcall(function()
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end)
 end)
 
--- ================= FAKE LEVEL / BOUNTY (visual, client-side only) =================
-local fakeGui
-local function UpdateFakeTag()
-	if fakeGui then
-		fakeGui:Destroy()
-		fakeGui = nil
-	end
-	local char = LocalPlayer.Character
-	local head = char and char:FindFirstChild("Head")
-	if not CONFIG.FakeTag or not head then return end
-
-	fakeGui = Instance.new("BillboardGui")
-	fakeGui.Name = "FakeTag"
-	fakeGui.Adornee = head
-	fakeGui.Size = UDim2.fromOffset(200, 44)
-	fakeGui.StudsOffset = Vector3.new(0, 3.5, 0)
-	fakeGui.AlwaysOnTop = true
-	fakeGui.ResetOnSpawn = false
-	fakeGui.Parent = PlayerGui
-
-	local label = Instance.new("TextLabel")
-	label.Size = UDim2.fromScale(1, 1)
-	label.BackgroundTransparency = 1
-	label.Text = ("Lv. %s\nBounty: %s (fake)"):format(CONFIG.FakeLevel, CONFIG.FakeBounty)
-	label.TextColor3 = Color3.fromRGB(255, 200, 40)
-	label.TextStrokeTransparency = 0
-	label.Font = Enum.Font.GothamBlack
-	label.TextSize = 15
-	label.Parent = fakeGui
-end
-
-LocalPlayer.CharacterAdded:Connect(function(char)
-	fleeing = false
+LocalPlayer.CharacterAdded:Connect(function()
 	lastTarget = nil
+	killAuraOrigin = nil
+	hoverAdjustment = 0
 	Notify("info", "Character respawned", 2)
-	if char:WaitForChild("Head", 10) then UpdateFakeTag() end
 end)
 
--- ================= LEVEL UP / BOUNTY GAINED =================
 task.spawn(function()
 	local level = LocalPlayer:WaitForChild("Level", 30)
 	if not level then return end
@@ -1550,60 +1076,35 @@ task.spawn(function()
 	end)
 end)
 
-for _, attribute in ipairs({ "Bounty", "Honor" }) do
-	local previous = LocalPlayer:GetAttribute(attribute)
-	LocalPlayer:GetAttributeChangedSignal(attribute):Connect(function()
-		local value = LocalPlayer:GetAttribute(attribute)
-		if previous and value and value > previous then
-			Notify("bounty", ("+%s %s (total %s)"):format(Fmt(value - previous), attribute, Fmt(value)))
-		end
-		previous = value
-	end)
-end
-
-task.spawn(function()
-	local previous = GetBeli()
-	while true do
-		task.wait(5)
-		local current = GetBeli()
-		if current - previous >= 1000 then
-			NotifyEvery("beli", 10, "shop", ("+$%s Beli (total $%s)"):format(Fmt(current - previous), Fmt(current)), 3)
-		end
-		previous = current
-	end
-end)
-
 -- ================= MAIN LOOP =================
 RunService.Heartbeat:Connect(function()
 	local now = os.clock()
-	if now - lastUpdate >= CONFIG.UpdateDelay then
-		lastUpdate = now
+	if now - lastUpdate < CONFIG.UpdateDelay then return end
+	lastUpdate = now
 
-		if CONFIG.AutoStats then AutoStats() end
-		if CONFIG.AutoSpin then AutoSpin() end
-		if CONFIG.AutoStyles then AutoStyles() end
-		if CONFIG.AutoPuzzles then AutoPuzzles() end
-
-		if CONFIG.AutoSwords then AutoSwords() end
-		if CONFIG.AutoBounty and CONFIG.AutoPvP then EnablePvP() end
-
-		if CONFIG.AutoAbilities then AutoAbilities() end
-		if CONFIG.AutoKenBuy then AutoKenBuy() end
-		if CONFIG.AutoBuso or CONFIG.Enabled or CONFIG.AutoBounty then AutoBuso() end
-		if CONFIG.AutoKen then AutoKen() end
-		if CONFIG.NoCooldown then ClearCooldowns() end
-		if CONFIG.FakeMastery then ApplyMastery() end
-	elseif not CONFIG.BypassAttackSpeed then
-		return
+	if CONFIG.AutoStats then AutoStats() end
+	if CONFIG.AutoBusoFarm then
+		SpamEnchantmentKey()
+	elseif CONFIG.AutoBuso then
+		EnsureBuso()
+	end
+	if CONFIG.AutoKen and not CONFIG.AutoKenFarm then
+		EnsureKen()
 	end
 
-	local root, _, hum = GetRoot()
+	local root = GetRoot()
 	if not root then return end
-	if HandleFlee(root, hum) then return end
-	if CONFIG.AutoFruit and AutoFruit(root) then return end
-	if CONFIG.AutoBounty and AutoBounty(root) then return end
+	if CONFIG.AutoKenFarm and AutoKenFarm(root) then return end
 	if CONFIG.AutoChest and AutoChest(root) then return end
-	if CONFIG.Enabled then Farm(root) end
+	if CONFIG.KillAura then
+		KillAura(root)
+		return
+	end
+	if CONFIG.AutoBoss then
+		FarmBoss(root)
+		return
+	end
+	if CONFIG.AutoFarm then FarmLevel(root) end
 end)
 
 -- ================= MODERN MINIMALIST INTERFACE =================
@@ -1715,7 +1216,7 @@ OpenButton.MouseLeave:Connect(function()
 end)
 
 local Main = Create("Frame", ScreenGui, {
-	Size = UDim2.new(0, 560, 0, 390),
+	Size = UDim2.new(0, 560, 0, 400),
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromScale(0.5, 0.5),
 	BackgroundColor3 = THEME.Bg,
@@ -1727,7 +1228,7 @@ local Main = Create("Frame", ScreenGui, {
 AddCorner(Main, 12)
 AddStroke(Main, THEME.Border, 1)
 Create("UISizeConstraint", Main, {
-	MaxSize = Vector2.new(620, 440),
+	MaxSize = Vector2.new(620, 460),
 	MinSize = Vector2.new(360, 280),
 })
 
@@ -1746,14 +1247,14 @@ Create("Frame", Main, {
 local StatusDot = Create("Frame", Header, {
 	Position = UDim2.fromOffset(16, 19),
 	Size = UDim2.fromOffset(6, 6),
-	BackgroundColor3 = THEME.Success,
+	BackgroundColor3 = THEME.Muted,
 	BorderSizePixel = 0,
 })
 AddCorner(StatusDot, 3)
 
 Create("TextLabel", Header, {
 	Position = UDim2.fromOffset(30, 0),
-	Size = UDim2.new(0, 200, 1, 0),
+	Size = UDim2.new(0, 160, 1, 0),
 	BackgroundTransparency = 1,
 	Text = "NA CHEAT",
 	TextColor3 = THEME.Text,
@@ -1794,7 +1295,7 @@ Close.MouseLeave:Connect(function()
 end)
 
 local Sidebar = Create("ScrollingFrame", Main, {
-	Size = UDim2.new(0, 134, 1, -45),
+	Size = UDim2.new(0, 132, 1, -45),
 	Position = UDim2.fromOffset(0, 45),
 	BackgroundColor3 = THEME.Sidebar,
 	BackgroundTransparency = 0.3,
@@ -1813,21 +1314,22 @@ Create("UIPadding", Sidebar, {
 Create("UIListLayout", Sidebar, { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder })
 
 Create("Frame", Main, {
-	Position = UDim2.fromOffset(134, 45),
+	Position = UDim2.fromOffset(132, 45),
 	Size = UDim2.new(0, 1, 1, -45),
 	BackgroundColor3 = THEME.Border,
 	BorderSizePixel = 0,
 })
 
 local ContentHolder = Create("Frame", Main, {
-	Position = UDim2.fromOffset(135, 45),
-	Size = UDim2.new(1, -135, 1, -45),
+	Position = UDim2.fromOffset(133, 45),
+	Size = UDim2.new(1, -133, 1, -45),
 	BackgroundTransparency = 1,
 })
 
 local Body, order = nil, 0
 local pages = {}
 local activePage = nil
+local uiRefreshers = {}
 
 local function SelectPage(name)
 	activePage = name
@@ -2021,7 +1523,8 @@ local function Toggle(label, getter, setter)
 		Notify(on and "on" or "off", cleanLabel, 2)
 	end)
 	refresh(false)
-	return card
+	table.insert(uiRefreshers, function() refresh(true) end)
+	return card, refresh
 end
 
 local function ConfigToggle(label, key, onChange)
@@ -2031,7 +1534,7 @@ local function ConfigToggle(label, key, onChange)
 	end)
 end
 
-local function InputRow(label, initialText, placeholder, onCommit)
+local function InputRow(label, initialText, placeholder, onCommit, syncFunc)
 	local card = Card(36)
 	Create("TextLabel", card, {
 		Position = UDim2.fromOffset(12, 0),
@@ -2066,119 +1569,93 @@ local function InputRow(label, initialText, placeholder, onCommit)
 		Tween(boxStroke, 0.12, { Color = THEME.Border })
 		if onCommit then onCommit(box) end
 	end)
+	if syncFunc then
+		table.insert(uiRefreshers, function() box.Text = syncFunc() end)
+	end
 	return box
 end
 
--- ================= PAGES =================
-Page("Main")
-Section("Overview")
-local StatusCard = Card(132)
-Create("UIPadding", StatusCard, {
-	PaddingTop = UDim.new(0, 10),
-	PaddingBottom = UDim.new(0, 10),
-	PaddingLeft = UDim.new(0, 12),
-	PaddingRight = UDim.new(0, 12),
-})
-Create("UIListLayout", StatusCard, { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder })
-
-local function MakeStatRow(titleText)
-	local row = Create("Frame", StatusCard, {
-		Size = UDim2.new(1, 0, 0, 18),
-		BackgroundTransparency = 1,
+local function MakeInfoCard(rowTitles)
+	local card = Card(16 + #rowTitles * 24)
+	Create("UIPadding", card, {
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 10),
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 12),
 	})
-	Create("TextLabel", row, {
-		Size = UDim2.fromScale(0.38, 1),
-		BackgroundTransparency = 1,
-		Text = titleText,
-		TextColor3 = THEME.Muted,
-		Font = Enum.Font.GothamMedium,
-		TextSize = 11,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	})
-	return Create("TextLabel", row, {
-		Position = UDim2.fromScale(0.38, 0),
-		Size = UDim2.fromScale(0.62, 1),
-		BackgroundTransparency = 1,
-		Text = "—",
-		TextColor3 = THEME.Text,
-		Font = Enum.Font.GothamBold,
-		TextSize = 11,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-	})
+	Create("UIListLayout", card, { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder })
+	local outputs = {}
+	for _, titleText in ipairs(rowTitles) do
+		local row = Create("Frame", card, {
+			Size = UDim2.new(1, 0, 0, 18),
+			BackgroundTransparency = 1,
+		})
+		Create("TextLabel", row, {
+			Size = UDim2.fromScale(0.42, 1),
+			BackgroundTransparency = 1,
+			Text = titleText,
+			TextColor3 = THEME.Muted,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+		})
+		table.insert(outputs, Create("TextLabel", row, {
+			Position = UDim2.fromScale(0.42, 0),
+			Size = UDim2.fromScale(0.58, 1),
+			BackgroundTransparency = 1,
+			Text = "—",
+			TextColor3 = THEME.Text,
+			Font = Enum.Font.GothamBold,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Right,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}))
+	end
+	return outputs
 end
 
-local StatLevel = MakeStatRow("Level")
-local StatQuest = MakeStatRow("Current Quest")
-local StatEnemy = MakeStatRow("Target Enemy")
-local StatPoints = MakeStatRow("Free Stat Points")
-local StatSpin = MakeStatRow("Fruit Spin")
+local function MakeListBox(height)
+	order += 1
+	local scroll = Create("ScrollingFrame", Body, {
+		Size = UDim2.new(1, 0, 0, height),
+		LayoutOrder = order,
+		BackgroundColor3 = THEME.InputBg,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = THEME.Border,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	})
+	AddCorner(scroll, 8)
+	AddStroke(scroll, THEME.Border, 1)
+	Create("UIPadding", scroll, { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) })
+	Create("UIListLayout", scroll, { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder })
+	return scroll
+end
 
-Page("Auto Farm")
-Section("Automation")
-ConfigToggle("Auto Farm", "Enabled", function(on)
+-- ================= TAB 1: AUTOFARM =================
+Page("Autofarm")
+Section("Overview")
+local statusRows = MakeInfoCard({ "Level", "Beli", "Active Quest", "Target" })
+local StatLevel, StatBeli, StatQuest, StatEnemy = statusRows[1], statusRows[2], statusRows[3], statusRows[4]
+
+Section("Auto Farm Level")
+ConfigToggle("Auto Farm Level", "AutoFarm", function(on)
 	ResetQuest()
 	if not on then
 		StopPatrol()
-		RestoreHitboxes()
+		if not CONFIG.AutoBoss and not CONFIG.KillAura then RestoreHitboxes() end
 	end
 end)
-ConfigToggle("Auto Equip Melee", "AutoMelee")
-ConfigToggle("Bypass Attack Speed", "BypassAttackSpeed")
 
-local PosButton = ActionButton("Farm Position: " .. string.upper(CONFIG.FarmPosition), nil)
-PosButton.Activated:Connect(function()
-	CONFIG.FarmPosition = CONFIG.FarmPosition == "Above" and "Behind" or "Above"
-	PosButton.Text = "Farm Position: " .. string.upper(CONFIG.FarmPosition)
-	Notify("farm", "Farm position: " .. CONFIG.FarmPosition, 2)
-end)
+local ModeButton = ActionButton(
+	CONFIG.QuestMode == "Manual" and (CONFIG.ManualQuest and ("Quest Mode: MANUAL (" .. CONFIG.ManualQuest.Group .. ")") or "Quest Mode: MANUAL (choose below)") or "Quest Mode: AUTO (best quest)",
+	CONFIG.QuestMode == "Manual" and THEME.Warn or THEME.Accent
+)
+ConfigToggle("Ignore Boss Quests", "IgnoreBossQuests", ResetQuest)
 
-InputRow("Farm Height (studs)", tostring(CONFIG.FarmHeight), "1 - 20", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 1 and n <= 20 then
-		CONFIG.FarmHeight = n
-		Notify("farm", "Farm height set: " .. n, 3)
-	else
-		Notify("info", "Use a value between 1 and 20", 3)
-	end
-	box.Text = tostring(CONFIG.FarmHeight)
-end)
-
-Section("Hitbox")
-ConfigToggle("Expand NPC Hitbox", "ExpandHitbox", function(on)
-	if not on then RestoreHitboxes() end
-end)
-InputRow("Hitbox Size (studs)", tostring(CONFIG.HitboxSize), "2 - 500", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 2 and n <= 500 then
-		CONFIG.HitboxSize = n
-		Notify("farm", "Hitbox size set: " .. n, 3)
-	else
-		Notify("info", "Use a value between 2 and 500", 3)
-	end
-	box.Text = tostring(CONFIG.HitboxSize)
-end)
-
-Section("Quests & Tool")
-local ModeButton = ActionButton("Mode: AUTO (best quest)", THEME.Accent)
-ConfigToggle("Ignore Bosses", "IgnoreBossQuests", ResetQuest)
-
-order += 1
-local QuestScroll = Create("ScrollingFrame", Body, {
-	Size = UDim2.new(1, 0, 0, 130),
-	LayoutOrder = order,
-	BackgroundColor3 = THEME.InputBg,
-	BorderSizePixel = 0,
-	ScrollBarThickness = 3,
-	ScrollBarImageColor3 = THEME.Border,
-	CanvasSize = UDim2.new(),
-	AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	Visible = false,
-})
-AddCorner(QuestScroll, 8)
-AddStroke(QuestScroll, THEME.Border, 1)
-Create("UIPadding", QuestScroll, { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) })
-Create("UIListLayout", QuestScroll, { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder })
+local QuestScroll = MakeListBox(115)
+QuestScroll.Visible = CONFIG.QuestMode == "Manual"
 
 local function RefreshQuestList()
 	for _, child in ipairs(QuestScroll:GetChildren()) do
@@ -2206,7 +1683,7 @@ local function RefreshQuestList()
 			end
 			CONFIG.ManualQuest = q
 			ResetQuest()
-			ModeButton.Text = "Mode: MANUAL (" .. q.Group .. ")"
+			ModeButton.Text = "Quest Mode: MANUAL (" .. q.Group .. ")"
 			Notify("farm", "Manual quest: " .. q.Group, 3)
 		end)
 	end
@@ -2217,233 +1694,270 @@ ModeButton.Activated:Connect(function()
 	CONFIG.QuestMode = manual and "Manual" or "Auto"
 	CONFIG.ManualQuest = nil
 	QuestScroll.Visible = manual
-	ModeButton.Text = manual and "Mode: MANUAL (choose below)" or "Mode: AUTO (best quest)"
+	ModeButton.Text = manual and "Quest Mode: MANUAL (choose below)" or "Quest Mode: AUTO (best quest)"
 	ModeButton.BackgroundColor3 = manual and THEME.Warn or THEME.Accent
 	if manual then RefreshQuestList() end
 	ResetQuest()
-	Notify("farm", manual and "Manual mode: choose a quest" or "Auto mode (best quest)", 3)
 end)
 
-InputRow("Fallback Tool Name", CONFIG.ToolName, "e.g. Combat", function(box)
+Section("Choose Weapon")
+local WEAPON_MODE_LABELS = {
+	AutoMelee = "Weapon Mode: AUTO MELEE",
+	AutoSword = "Weapon Mode: AUTO SWORD",
+	Custom = "Weapon Mode: SELECTED WEAPON",
+}
+
+local WeaponModeBtn = ActionButton(WEAPON_MODE_LABELS[CONFIG.WeaponMode] or WEAPON_MODE_LABELS.AutoMelee, nil)
+local SelectedWeaponLbl = InputRow("Selected Weapon", CONFIG.SelectedWeapon, "Weapon name", function(box)
 	if box.Text ~= "" then
-		CONFIG.ToolName = box.Text
-		Notify("farm", "Tool set: " .. box.Text, 3)
+		CONFIG.SelectedWeapon = box.Text
+		CONFIG.WeaponMode = "Custom"
+		WeaponModeBtn.Text = WEAPON_MODE_LABELS.Custom
+		Notify("farm", "Weapon selected: " .. box.Text, 3)
+	end
+end, function() return CONFIG.SelectedWeapon end)
+
+WeaponModeBtn.Activated:Connect(function()
+	if CONFIG.WeaponMode == "AutoMelee" then
+		CONFIG.WeaponMode = "AutoSword"
+	elseif CONFIG.WeaponMode == "AutoSword" then
+		CONFIG.WeaponMode = "Custom"
+	else
+		CONFIG.WeaponMode = "AutoMelee"
+	end
+	WeaponModeBtn.Text = WEAPON_MODE_LABELS[CONFIG.WeaponMode]
+	Notify("farm", WeaponModeBtn.Text, 2)
+end)
+table.insert(uiRefreshers, function()
+	WeaponModeBtn.Text = WEAPON_MODE_LABELS[CONFIG.WeaponMode] or WEAPON_MODE_LABELS.AutoMelee
+end)
+
+local WeaponScroll = MakeListBox(96)
+local function RefreshWeaponList()
+	for _, child in ipairs(WeaponScroll:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+	for i, tool in ipairs(GetTools()) do
+		local tip = tool.ToolTip ~= "" and (" [" .. tool.ToolTip .. "]") or ""
+		local isSelected = CONFIG.WeaponMode == "Custom" and CONFIG.SelectedWeapon == tool.Name
+		local btn = Create("TextButton", WeaponScroll, {
+			Size = UDim2.new(1, -4, 0, 26),
+			LayoutOrder = i,
+			BorderSizePixel = 0,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			BackgroundColor3 = isSelected and THEME.Accent or THEME.Card,
+			TextColor3 = THEME.Text,
+			Text = ("  %s%s"):format(tool.Name, tip),
+		})
+		AddCorner(btn, 5)
+		btn.Activated:Connect(function()
+			CONFIG.SelectedWeapon = tool.Name
+			CONFIG.WeaponMode = "Custom"
+			SelectedWeaponLbl.Text = tool.Name
+			WeaponModeBtn.Text = WEAPON_MODE_LABELS.Custom
+			Notify("farm", "Weapon selected: " .. tool.Name, 3)
+			RefreshWeaponList()
+		end)
+	end
+end
+ActionButton("Refresh Weapon List", nil, RefreshWeaponList)
+
+Section("Safe Distance & Hitbox")
+ConfigToggle("Expand NPC Hitbox", "ExpandHitbox", function(on)
+	if not on then RestoreHitboxes() end
+end)
+InputRow("Hitbox Size (studs)", tostring(CONFIG.HitboxSize), "5 - 500", function(box)
+	local n = tonumber(box.Text)
+	if n and n >= 5 and n <= 500 then
+		CONFIG.HitboxSize = n
+		Notify("farm", "Hitbox size: " .. n, 3)
+	else
+		Notify("info", "Use a value between 5 and 500", 3)
+	end
+	box.Text = tostring(CONFIG.HitboxSize)
+end, function() return tostring(CONFIG.HitboxSize) end)
+
+InputRow("Safe Farm Height (studs)", tostring(CONFIG.FarmHeight), "3 - 20", function(box)
+	local n = tonumber(box.Text)
+	if n and n >= 3 and n <= 20 then
+		CONFIG.FarmHeight = n
+		hoverAdjustment = 0
+		Notify("farm", "Farm height: " .. n .. " studs", 3)
+	else
+		Notify("info", "Use a value between 3 and 20", 3)
+	end
+	box.Text = tostring(CONFIG.FarmHeight)
+end, function() return tostring(CONFIG.FarmHeight) end)
+
+Section("Boss Farm")
+ConfigToggle("Auto Farm Boss", "AutoBoss", function(on)
+	if not on then
+		StopPatrol()
+		if not CONFIG.AutoFarm and not CONFIG.KillAura then RestoreHitboxes() end
+	end
+end)
+ConfigToggle("Auto Accept Boss Quest", "TakeBossQuest")
+
+local BossScroll = MakeListBox(120)
+local function RefreshBossList()
+	for _, child in ipairs(BossScroll:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+	local enemiesFolder = workspace:FindFirstChild("Enemies")
+	local now = os.clock()
+	for i, boss in ipairs(GetBossList()) do
+		local alive = false
+		if enemiesFolder then
+			for _, enemy in ipairs(enemiesFolder:GetChildren()) do
+				if IsAliveEnemy(enemy, now) and string.find(enemy.Name, boss.Enemy, 1, true) then
+					alive = true
+					break
+				end
+			end
+		end
+		local selected = CONFIG.SelectedBoss == boss.Enemy
+		local btn = Create("TextButton", BossScroll, {
+			Size = UDim2.new(1, -4, 0, 26),
+			LayoutOrder = i,
+			BorderSizePixel = 0,
+			Font = Enum.Font.GothamMedium,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			BackgroundColor3 = selected and THEME.Accent or THEME.Card,
+			TextColor3 = alive and THEME.Success or THEME.Text,
+			Text = ("  %s (Lv %d) %s"):format(boss.Enemy, boss.LevelReq, alive and "[ALIVE]" or ""),
+		})
+		AddCorner(btn, 5)
+		btn.Activated:Connect(function()
+			CONFIG.SelectedBoss = boss.Enemy
+			ResetQuest()
+			Notify("boss", "Selected boss: " .. boss.Enemy, 3)
+			RefreshBossList()
+		end)
+	end
+end
+ActionButton("Refresh Boss List", nil, RefreshBossList)
+
+Section("Kill Aura Farm")
+ConfigToggle("Kill Aura (Nearby Mobs)", "KillAura", function(on)
+	if on then
+		local root = GetRoot()
+		killAuraOrigin = root and root.Position or nil
+	else
+		StopPatrol()
+		if not CONFIG.AutoFarm and not CONFIG.AutoBoss then RestoreHitboxes() end
+	end
+end)
+InputRow("Kill Aura Distance (studs)", tostring(CONFIG.KillAuraRange), "50 - 5000", function(box)
+	local n = tonumber(box.Text)
+	if n and n >= 50 and n <= 5000 then
+		CONFIG.KillAuraRange = math.floor(n)
+		Notify("farm", "Kill Aura distance: " .. CONFIG.KillAuraRange .. " studs", 3)
+	else
+		Notify("info", "Use a value between 50 and 5000", 3)
+	end
+	box.Text = tostring(CONFIG.KillAuraRange)
+end, function() return tostring(CONFIG.KillAuraRange) end)
+ActionButton("Set Kill Aura Center Here", nil, function()
+	local root = GetRoot()
+	if root then
+		killAuraOrigin = root.Position
+		Notify("farm", "Kill Aura center updated to current position", 3)
 	end
 end)
 
-Page("Chests")
+-- ================= TAB 2: STAT =================
+Page("Stat")
+Section("Point Allocation")
+ConfigToggle("Auto Stats", "AutoStats")
+Section("Select Stats")
+for _, stat in ipairs(STATS) do
+	Toggle(stat.Label,
+		function() return CONFIG.Stats[stat.Key] end,
+		function(value) CONFIG.Stats[stat.Key] = value end)
+end
+
+-- ================= TAB 3: FARM OTHER =================
+Page("Farm Other")
+Section("Enchantment Haki (Spam J)")
+ConfigToggle("Auto Farm Enchantment (Spam J)", "AutoBusoFarm")
+local busoRows = MakeInfoCard({ "Enchantment Active", "Haki Exp", "Stage" })
+local BusoActiveLbl, BusoExpLbl, BusoStageLbl = busoRows[1], busoRows[2], busoRows[3]
+
+Section("Observation Haki (Ken)")
+ConfigToggle("Auto Farm Observation (Haki NPC)", "AutoKenFarm", function(on)
+	if not on then StopPatrol() end
+end)
+ConfigToggle("Fallback to Nearest NPC", "KenFallbackAny")
+local kenRows = MakeInfoCard({ "Ken Unlocked", "Ken Active", "Ken Exp", "Dodges" })
+local KenUnlockedLbl, KenActiveLbl, KenExpLbl, KenDodgesLbl = kenRows[1], kenRows[2], kenRows[3], kenRows[4]
+
 Section("Chest Farm")
-ConfigToggle("Auto Chest", "AutoChest", function(on)
+ConfigToggle("Farm Chest (Tele All Chests)", "AutoChest", function(on)
 	chestTarget = nil
 	chestCount = 0
 	table.clear(chestVisited)
 	if on and not workspace:FindFirstChild("Chests") then
-		Notify("info", "Workspace.Chests folder not found")
+		Notify("info", "Workspace.Chests folder not found", 3)
 	end
 end)
 
-Page("Stats")
-Section("Point Allocation")
-ConfigToggle("Auto Stats", "AutoStats")
-Section("Target Stats")
-for _, name in ipairs(STATS) do
-	Toggle(name,
-		function() return CONFIG.Stats[name] end,
-		function(value) CONFIG.Stats[name] = value end)
-end
-
-Page("Fruit")
-Section("Devil Fruits")
-ConfigToggle("Auto Spin Fruit", "AutoSpin", function(on)
-	nextSpin = 0
-	spinStatus = on and "checking" or "off"
-end)
-ConfigToggle("Auto Grab Fruit", "AutoFruit", function(on)
-	if not on then ClearFruit() end
-end)
-
-Page("Bounty")
-Section("PvP & Hunt")
-ConfigToggle("Auto Bounty", "AutoBounty", function(on)
-	if not on then bountyTarget = nil end
-end)
-ConfigToggle("Auto Enable PvP", "AutoPvP")
-ConfigToggle("Auto Skills (all tools)", "AutoSkills")
-InputRow("Skill Hold Time (s)", tostring(CONFIG.SkillHold), "0 - 5", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 0 and n <= 5 then
-		CONFIG.SkillHold = n
-		Notify("bounty", "Skill hold time: " .. n .. "s", 3)
-	else
-		Notify("info", "Use a value between 0 and 5", 3)
-	end
-	box.Text = tostring(CONFIG.SkillHold)
-end)
-
-Section("Safety")
-ConfigToggle("Flee on Low Health", "BountyFlee")
-InputRow("Flee Below (% HP)", tostring(CONFIG.FleePercent), "1 - 99", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 1 and n < CONFIG.RecoverPercent then
-		CONFIG.FleePercent = math.floor(n)
-		Notify("bounty", "Flee below " .. CONFIG.FleePercent .. "% health", 3)
-	else
-		Notify("info", "Use a value lower than " .. CONFIG.RecoverPercent, 3)
-	end
-	box.Text = tostring(CONFIG.FleePercent)
-end)
-InputRow("Return At (% HP)", tostring(CONFIG.RecoverPercent), "2 - 100", function(box)
-	local n = tonumber(box.Text)
-	if n and n > CONFIG.FleePercent and n <= 100 then
-		CONFIG.RecoverPercent = math.floor(n)
-		Notify("bounty", "Return at " .. CONFIG.RecoverPercent .. "% health", 3)
-	else
-		Notify("info", "Use a value between " .. CONFIG.FleePercent + 1 .. " and 100", 3)
-	end
-	box.Text = tostring(CONFIG.RecoverPercent)
-end)
-
+-- ================= TAB 4: SHOP =================
 Page("Shop")
-Section("Fighting Styles")
-ConfigToggle("Auto Buy Fighting Styles", "AutoStyles")
-Section("Swords")
-ConfigToggle("Auto Buy Swords", "AutoSwords")
-for _, sword in ipairs(SWORDS) do
-	local name = sword[1]
-	Toggle(("%s ($%s)"):format(name, Fmt(sword[2])),
-		function() return CONFIG.Swords[name] == true end,
-		function(value) CONFIG.Swords[name] = value end)
-end
-
-Page("Haki")
 Section("Abilities")
-ConfigToggle("Auto Buy Abilities", "AutoAbilities")
-for _, a in ipairs(ABILITIES) do
-	local name = a[1]
-	Toggle(("%s ($%s)"):format(name, Fmt(a[2])),
-		function() return CONFIG.AbilityList[name] == true end,
-		function(value) CONFIG.AbilityList[name] = value end)
-end
-ConfigToggle("Auto Buy Ken ($750k)", "AutoKenBuy")
-ConfigToggle("Auto Enable Buso", "AutoBuso")
-ConfigToggle("Auto Enable Ken", "AutoKen")
-
-Section("Status")
-local HakiCard = Card(280)
-Create("UIPadding", HakiCard, { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) })
-local HakiInfo = Create("TextLabel", HakiCard, {
-	Size = UDim2.fromScale(1, 1),
-	BackgroundTransparency = 1,
-	Text = "",
-	TextColor3 = THEME.Text,
-	Font = Enum.Font.Gotham,
-	TextSize = 11,
-	TextXAlignment = Enum.TextXAlignment.Left,
-	TextYAlignment = Enum.TextYAlignment.Top,
-	TextWrapped = true,
-})
-task.spawn(function()
-	while ScreenGui.Parent do
-		HakiInfo.Text = GetHakiText()
-		task.wait(1)
-	end
+local SkyJumpBtn = ActionButton("Buy Sky Jump (Geppo) - $10,000", nil, function()
+	BuyAbility("Geppo", "Sky Jump", 10000)
+end)
+local EnchantBtn = ActionButton("Buy Enchantment (Buso) - $25,000", nil, function()
+	BuyAbility("Buso", "Enchantment", 25000)
+end)
+local FlashStepBtn = ActionButton("Buy Flash Step - $100,000", nil, function()
+	BuyAbility("FlashStep", "Flash Step", 100000)
 end)
 
-Page("Skills")
-Section("Aimbot")
-ConfigToggle("Aimbot (aim at player)", "Aimbot", function(on)
-	if not on then
-		SetShiftLock(false)
-		aimTarget = nil
-	end
+Section("Fighting Styles")
+local BlackLegBtn = ActionButton("Buy Black Leg", nil, function()
+	BuyStyle("Black Leg")
 end)
-ConfigToggle("Only When Using Skill", "AimbotOnlySkill")
-InputRow("Aimbot Range (studs)", tostring(CONFIG.AimbotRange), "e.g. 250", function(box)
-	local n = tonumber(box.Text)
-	if n and n > 0 then
-		CONFIG.AimbotRange = n
-		Notify("farm", "Aimbot range: " .. n .. " studs", 3)
-	else
-		box.Text = tostring(CONFIG.AimbotRange)
-	end
+local ElectricBtn = ActionButton("Buy Electric", nil, function()
+	BuyStyle("Electric")
+end)
+local WaterKungFuBtn = ActionButton("Buy Water Kung Fu", nil, function()
+	BuyStyle("Water Kung Fu")
 end)
 
-Section("Cooldown & Mastery")
-ConfigToggle("No Cooldown", "NoCooldown")
-ConfigToggle("Local Mastery (unlocks skills)", "FakeMastery", function(on)
-	if on then
-		Notify("haki", "Local Mastery: " .. CONFIG.MasteryValue, 3)
-	else
-		RestoreMastery()
-	end
-end)
-InputRow("Mastery Value (0-600)", tostring(CONFIG.MasteryValue), "0 - 600", function(box)
-	local n = tonumber(box.Text)
-	if n then
-		CONFIG.MasteryValue = math.clamp(math.floor(n), 0, 600)
-		box.Text = tostring(CONFIG.MasteryValue)
-		Notify("haki", "Mastery set: " .. CONFIG.MasteryValue, 3)
-	else
-		box.Text = tostring(CONFIG.MasteryValue)
-	end
-end)
+-- ================= TAB 5: SETTING =================
+Page("Setting")
+Section("Haki Automation")
+ConfigToggle("Auto Use Enchantment", "AutoBuso")
+ConfigToggle("Auto Use Observation", "AutoKen")
 
-Page("Codes")
-Section("Redeem")
-ConfigToggle("Auto Redeem Codes", "AutoCodes", function(on)
-	if on then RedeemCodes() end
-end)
-
-Page("Crew")
-Section("Create Crew")
-local CrewName = InputRow("Crew Name", "", "6 - 12 chars")
-local CrewLogo = InputRow("Logo ID (optional)", "", "Asset ID")
-ActionButton("Create Crew", THEME.Accent, function()
-	CreateCrew(CrewName.Text, CrewLogo.Text)
-end)
-
-Section("Invite")
-local CrewPlayer = InputRow("Player Name", "", "Username")
-ActionButton("Send Invite", nil, function()
-	if CrewPlayer.Text ~= "" then
-		CrewAction("INVITE", { Name = CrewPlayer.Text })
-		Notify("info", "Invite sent: " .. CrewPlayer.Text, 3)
-	end
-end)
-
-Page("Visual")
-Section("Client-Side Spoof")
-ConfigToggle("Show Fake Level/Bounty", "FakeTag", UpdateFakeTag)
-InputRow("Fake Level", CONFIG.FakeLevel, "e.g. 2800", function(box)
-	CONFIG.FakeLevel = box.Text
-	UpdateFakeTag()
-	Notify("info", "Fake level: " .. box.Text, 3)
-end)
-InputRow("Fake Bounty", CONFIG.FakeBounty, "e.g. 15M", function(box)
-	CONFIG.FakeBounty = box.Text
-	UpdateFakeTag()
-	Notify("info", "Fake bounty: " .. box.Text, 3)
-end)
-
-Page("Settings")
-Section("Preferences")
+Section("General")
+ConfigToggle("Anti AFK", "AntiAFK")
 ConfigToggle("Notifications", "Notifications")
-ConfigToggle("Auto Puzzles", "AutoPuzzles")
 
-Section("Debug Remote")
-local RemoteBox = InputRow("Remote Name", "", "e.g. ClaimReward")
-ActionButton("Fire Remote", nil, function()
-	if RemoteBox.Text == "" then return end
-	local remote = Remotes:FindFirstChild(RemoteBox.Text, true)
-	if remote then
-		task.spawn(CallRemote, remote)
-		Notify("info", "Remote fired: " .. RemoteBox.Text, 3)
+Section("Config Storage")
+ActionButton("Save Settings", THEME.Accent, function()
+	local ok, err = SaveConfig()
+	if ok then
+		Notify("complete", "Settings saved! Auto-loads on next execute", 4)
 	else
-		Notify("info", "Remote not found", 3)
+		Notify("info", "Save failed: " .. tostring(err), 4)
 	end
 end)
+ActionButton("Reset Default Settings", nil, function()
+	CONFIG = CloneTable(DEFAULT_CONFIG)
+	for _, refresh in ipairs(uiRefreshers) do refresh() end
+	SaveConfig()
+	Notify("info", "Settings reset to default", 3)
+end)
 
-SelectPage("Main")
+-- ================= INITIALIZE UI =================
+SelectPage("Autofarm")
+RefreshWeaponList()
+RefreshBossList()
 
 local wasOpenDragged = MakeDraggable(OpenButton, OpenButton)
 MakeDraggable(Header, Main)
@@ -2451,20 +1965,52 @@ MakeDraggable(Header, Main)
 OpenButton.Activated:Connect(function()
 	if wasOpenDragged() then return end
 	Main.Visible = not Main.Visible
-	if Main.Visible and QuestScroll.Visible then RefreshQuestList() end
+	if Main.Visible then
+		RefreshWeaponList()
+		RefreshBossList()
+		if QuestScroll.Visible then RefreshQuestList() end
+	end
 end)
 Close.Activated:Connect(function() Main.Visible = false end)
 
 task.spawn(function()
 	while ScreenGui.Parent do
 		StatLevel.Text = tostring(GetValue("Level", 1))
+		StatBeli.Text = "$" .. Fmt(GetBeli())
 		StatQuest.Text = currentQuestName or "None"
 		StatEnemy.Text = currentEnemyName or "None"
-		StatPoints.Text = Fmt(GetValue("AvailablePoints", 0))
-		StatSpin.Text = spinStatus
-		StatusDot.BackgroundColor3 = CONFIG.Enabled and THEME.Success or THEME.Muted
+
+		local busoVal = LocalPlayer:FindFirstChild("Buso")
+		local hakiExp = GetValue("HakiExp", 0)
+		local stage = 0
+		for i = #STAGE_EXP, 1, -1 do
+			if hakiExp >= STAGE_EXP[i] then stage = i - 1 break end
+		end
+		local nextExp = STAGE_EXP[stage + 2]
+		BusoActiveLbl.Text = (busoVal and busoVal.Value) and "YES" or "NO"
+		BusoExpLbl.Text = nextExp and ("%s / %s"):format(Fmt(hakiExp), Fmt(nextExp)) or ("%s (MAX)"):format(Fmt(hakiExp))
+		BusoStageLbl.Text = ("%d / 5"):format(stage)
+
+		KenUnlockedLbl.Text = LocalPlayer:GetAttribute("KenUnlocked") == true and "YES" or "NO"
+		KenActiveLbl.Text = LocalPlayer:GetAttribute("KenActive") == true and "YES" or "NO"
+		KenExpLbl.Text = ("%s / 5,000"):format(Fmt(GetValue("InstinctExp", 0)))
+		KenDodgesLbl.Text = ("%s / %s"):format(tostring(GetValue("InstinctDodges", 0)), tostring(GetValue("InstinctMaxDodges", 0)))
+
+		local function hasVal(n)
+			local v = LocalPlayer:FindFirstChild("Has" .. n)
+			return v and v.Value == true
+		end
+		SkyJumpBtn.Text = hasVal("Geppo") and "Sky Jump (Geppo) [OWNED]" or "Buy Sky Jump (Geppo) - $10,000"
+		EnchantBtn.Text = hasVal("Buso") and "Enchantment (Buso) [OWNED]" or "Buy Enchantment (Buso) - $25,000"
+		FlashStepBtn.Text = hasVal("FlashStep") and "Flash Step [OWNED]" or "Buy Flash Step - $100,000"
+		BlackLegBtn.Text = OwnsFightingStyle("Black Leg") and "Black Leg [OWNED]" or "Buy Black Leg"
+		ElectricBtn.Text = OwnsFightingStyle("Electric") and "Electric [OWNED]" or "Buy Electric"
+		WaterKungFuBtn.Text = OwnsFightingStyle("Water Kung Fu") and "Water Kung Fu [OWNED]" or "Buy Water Kung Fu"
+
+		local anyActive = CONFIG.AutoFarm or CONFIG.AutoBoss or CONFIG.KillAura or CONFIG.AutoKenFarm or CONFIG.AutoChest or CONFIG.AutoBusoFarm
+		StatusDot.BackgroundColor3 = anyActive and THEME.Success or THEME.Muted
 		task.wait(1)
 	end
 end)
 
-Notify("info", "System loaded!", 5)
+Notify("info", loadedFromDisk and "Loaded saved settings!" or "NA CHEAT Hub loaded!", 4)
