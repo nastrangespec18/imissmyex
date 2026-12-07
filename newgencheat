@@ -45,7 +45,7 @@ local DEFAULT_CONFIG = {
 	WeaponMode = "AutoMelee", -- "AutoMelee" | "AutoSword" | "Custom"
 	SelectedWeapon = "Combat",
 	ExpandHitbox = true,
-	HitboxSize = 20,
+	HitboxSize = 25,
 	FarmHeight = 5,
 	UpdateDelay = 0.05,
 	M1Cooldown = 0.1,
@@ -415,39 +415,62 @@ local function GetToolSkillConfig(tool)
 	return config
 end
 
-local function ApplyHitbox(enemy)
-	local part = enemy and enemy:FindFirstChild("HumanoidRootPart")
+local function BuffSinglePart(part, targetSize, transparency)
 	if not part or not part:IsA("BasePart") then return end
 	if not originalHitboxes[part] then
 		originalHitboxes[part] = {
 			Size = part.Size,
 			Transparency = part.Transparency,
 			CanCollide = part.CanCollide,
+			CanTouch = part.CanTouch,
+			CanQuery = part.CanQuery,
 			Massless = part.Massless,
 			PhysProps = part.CustomPhysicalProperties,
 		}
 	end
-	local s = CONFIG.HitboxSize
-	if part.Size.X ~= s or part.Size.Y ~= s or part.Size.Z ~= s then
-		part.Size = Vector3.new(s, s, s)
+	if part.Size ~= targetSize then
+		part.Size = targetSize
 	end
-	-- Keep root part near-weightless so expanded hitboxes do not desync NPC physics
 	part.CustomPhysicalProperties = LOW_MASS_PROPS
 	part.CanCollide = false
-	part.Massless = true
 	part.CanTouch = true
 	part.CanQuery = true
-	part.Transparency = 0.75
+	part.Massless = true
+	part.Transparency = transparency
+end
+
+local function ApplyHitbox(enemy)
+	if not enemy then return end
+	local s = CONFIG.HitboxSize
+	local rootSize = Vector3.new(s, s, s)
+	local bodyScale = math.clamp(s * 0.45, 4, 45)
+	local bodySize = Vector3.new(bodyScale, bodyScale, bodyScale)
+
+	local rootPart = enemy:FindFirstChild("HumanoidRootPart")
+	if rootPart then
+		BuffSinglePart(rootPart, rootSize, 0.75)
+	end
+
+	for _, partName in ipairs({ "UpperTorso", "Torso", "Head" }) do
+		local part = enemy:FindFirstChild(partName)
+		if part then
+			BuffSinglePart(part, bodySize, partName == "Head" and 0.65 or 0.85)
+		end
+	end
 end
 
 local function RestoreHitboxes()
 	for part, orig in pairs(originalHitboxes) do
-		if part.Parent then
-			part.Size = orig.Size
-			part.Transparency = orig.Transparency
-			part.CanCollide = orig.CanCollide
-			part.Massless = orig.Massless
-			part.CustomPhysicalProperties = orig.PhysProps
+		if part and part.Parent then
+			pcall(function()
+				part.Size = orig.Size
+				part.Transparency = orig.Transparency
+				part.CanCollide = orig.CanCollide
+				part.CanTouch = orig.CanTouch
+				part.CanQuery = orig.CanQuery
+				part.Massless = orig.Massless
+				part.CustomPhysicalProperties = orig.PhysProps
+			end)
 		end
 	end
 	table.clear(originalHitboxes)
@@ -642,6 +665,10 @@ end
 
 -- Keeps learned hover height across mobs so hits connect immediately without wasting swings
 local function EngageTarget(root, target, tool)
+	if CONFIG.ExpandHitbox then
+		ApplyHitbox(target)
+	end
+
 	local targetHum = target:FindFirstChildOfClass("Humanoid")
 	local now = os.clock()
 
@@ -671,7 +698,7 @@ local function EngageTarget(root, target, tool)
 	local targetRoot = target.HumanoidRootPart
 	local hitPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso") or targetRoot
 	local vel = targetRoot.AssemblyLinearVelocity
-	local lead = Vector3.new(vel.X, 0, vel.Z) * 0.05
+	local lead = vel * 0.05
 
 	if (now - lastTargetDmgTime) >= 2.2 then
 		local behind = hitPart.Position + lead - targetRoot.CFrame.LookVector * 3.0 + Vector3.new(0, 0.3, 0)
@@ -749,7 +776,6 @@ local function FarmBoss(root)
 	end
 
 	StopPatrol()
-	if CONFIG.ExpandHitbox then ApplyHitbox(target) end
 	EngageTarget(root, target, EquipTool())
 end
 
