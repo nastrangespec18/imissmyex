@@ -45,10 +45,10 @@ local DEFAULT_CONFIG = {
 	WeaponMode = "AutoMelee", -- "AutoMelee" | "AutoSword" | "Custom"
 	SelectedWeapon = "Combat",
 	ExpandHitbox = true,
-	HitboxSize = 35,
-	FarmHeight = 7, -- hover far enough so NPCs cannot hit you
+	HitboxSize = 20,
+	FarmHeight = 5,
 	UpdateDelay = 0.05,
-	M1Cooldown = 0.05,
+	M1Cooldown = 0.1,
 	PatrolSpeed = 0.5,
 	-- Stat
 	AutoStats = false,
@@ -145,6 +145,7 @@ for _, name in ipairs(SWORD_NAMES) do
 end
 
 local HAKI_MARKERS = { "Buso", "HasBuso", "Haki", "Enhancement", "Armament", "BusoArm", "HakiAura" }
+local LOW_MASS_PROPS = PhysicalProperties.new(0.01, 0, 0, 0, 0)
 
 -- ================= STATE =================
 local currentQuestKey, startedQuestKey = nil, nil
@@ -165,7 +166,6 @@ local STYLES = {
 	ken = { "KEN", Color3.fromRGB(45, 212, 191) },
 	stats = { "STATS", Color3.fromRGB(244, 114, 182) },
 	chest = { "CHEST", Color3.fromRGB(234, 179, 8) },
-	shop = { "SHOP", Color3.fromRGB(168, 85, 247) },
 	on = { "ENABLED", Color3.fromRGB(52, 211, 153) },
 	off = { "DISABLED", Color3.fromRGB(148, 163, 184) },
 	info = { "INFO", Color3.fromRGB(148, 163, 184) },
@@ -310,16 +310,6 @@ local function GetTools()
 	return tools
 end
 
-local function CallRemote(remote, ...)
-	if not remote then return false end
-	if remote:IsA("RemoteFunction") then
-		return pcall(remote.InvokeServer, remote, ...)
-	elseif remote:IsA("RemoteEvent") then
-		return pcall(remote.FireServer, remote, ...)
-	end
-	return false
-end
-
 -- ================= QUESTS & BOSS DATA =================
 local function GetQuestList()
 	local list = {}
@@ -434,12 +424,15 @@ local function ApplyHitbox(enemy)
 			Transparency = part.Transparency,
 			CanCollide = part.CanCollide,
 			Massless = part.Massless,
+			PhysProps = part.CustomPhysicalProperties,
 		}
 	end
 	local s = CONFIG.HitboxSize
 	if part.Size.X ~= s or part.Size.Y ~= s or part.Size.Z ~= s then
 		part.Size = Vector3.new(s, s, s)
 	end
+	-- Keep root part near-weightless so expanded hitboxes do not desync NPC physics
+	part.CustomPhysicalProperties = LOW_MASS_PROPS
 	part.CanCollide = false
 	part.Massless = true
 	part.CanTouch = true
@@ -454,6 +447,7 @@ local function RestoreHitboxes()
 			part.Transparency = orig.Transparency
 			part.CanCollide = orig.CanCollide
 			part.Massless = orig.Massless
+			part.CustomPhysicalProperties = orig.PhysProps
 		end
 	end
 	table.clear(originalHitboxes)
@@ -534,7 +528,6 @@ local function EquipTool()
 		end
 	end
 
-	-- Custom / Selected Weapon fallback
 	local wanted = string.lower(CONFIG.SelectedWeapon or "Combat")
 	for _, container in ipairs({ char, backpack }) do
 		for _, tool in ipairs(container:GetChildren()) do
@@ -568,7 +561,8 @@ local function FindAttackRemote(tool)
 end
 
 local function Attack(tool)
-	if not tool then return end
+	local char = LocalPlayer.Character
+	if not tool or not char or tool.Parent ~= char then return end
 	if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
 	lastM1 = os.clock()
 
@@ -646,7 +640,7 @@ local function Patrol(root, enemyName)
 	patrolTween:Play()
 end
 
--- Stands at safe height above NPC while keeping hitbox expanded; auto-calibrates closer only if needed
+-- Keeps learned hover height across mobs so hits connect immediately without wasting swings
 local function EngageTarget(root, target, tool)
 	local targetHum = target:FindFirstChildOfClass("Humanoid")
 	local now = os.clock()
@@ -655,7 +649,6 @@ local function EngageTarget(root, target, tool)
 		lastTarget = target
 		lastTargetHp = targetHum and targetHum.Health or 0
 		lastTargetDmgTime = now
-		hoverAdjustment = 0
 		lastAdjustTime = now
 	elseif targetHum then
 		if targetHum.Health < lastTargetHp then
@@ -663,22 +656,31 @@ local function EngageTarget(root, target, tool)
 			lastTargetDmgTime = now
 		else
 			local elapsed = now - lastTargetDmgTime
-			if elapsed >= 6 then
-				enemyIgnore[target] = now + 12
+			if elapsed >= 5 then
+				enemyIgnore[target] = now + 10
 				lastTarget = nil
 				NotifyEvery("skipmob", 5, "farm", "NPC took no damage, switching target", 2)
 				return
-			elseif elapsed >= 1.5 and now - lastAdjustTime >= 0.4 then
+			elseif elapsed >= 0.8 and now - lastAdjustTime >= 0.35 then
 				lastAdjustTime = now
-				hoverAdjustment = math.min(hoverAdjustment + 0.8, math.max(CONFIG.FarmHeight - 3.0, 0))
+				hoverAdjustment = math.min(hoverAdjustment + 0.8, math.max(CONFIG.FarmHeight - 2.5, 0))
 			end
 		end
 	end
 
 	local targetRoot = target.HumanoidRootPart
-	local effectiveHeight = math.max(CONFIG.FarmHeight - hoverAdjustment, 3.0)
-	local safeAbove = targetRoot.Position + Vector3.new(0, effectiveHeight, 0.8)
-	root.CFrame = CFrame.lookAt(safeAbove, targetRoot.Position)
+	local hitPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso") or targetRoot
+	local vel = targetRoot.AssemblyLinearVelocity
+	local lead = Vector3.new(vel.X, 0, vel.Z) * 0.05
+
+	if (now - lastTargetDmgTime) >= 2.2 then
+		local behind = hitPart.Position + lead - targetRoot.CFrame.LookVector * 3.0 + Vector3.new(0, 0.3, 0)
+		root.CFrame = CFrame.lookAt(behind, hitPart.Position + lead)
+	else
+		local effectiveHeight = math.max(CONFIG.FarmHeight - hoverAdjustment, 2.5)
+		local safeAbove = targetRoot.Position + lead + Vector3.new(0, effectiveHeight, 0.8)
+		root.CFrame = CFrame.lookAt(safeAbove, targetRoot.Position + lead)
+	end
 	root.AssemblyLinearVelocity = Vector3.zero
 	Attack(tool)
 end
@@ -943,11 +945,9 @@ local function AutoKenFarm(root)
 	local kenReady = LocalPlayer:GetAttribute("KenActive") == true and os.clock() >= kenPausedUntil and not outOfDodges
 
 	if not kenReady then
-		-- Fly high up out of NPC range while waiting for Ken dodges to recover
 		local waitPos = targetRoot.Position + Vector3.new(0, 45, 0.8)
 		root.CFrame = CFrame.lookAt(waitPos, targetRoot.Position)
 	else
-		-- Teleport directly in front of the Haki NPC so its attacks hit you
 		local frontPos = targetRoot.Position + targetRoot.CFrame.LookVector * 3.2 + Vector3.new(0, 0.5, 0)
 		root.CFrame = CFrame.lookAt(frontPos, targetRoot.Position)
 	end
@@ -991,63 +991,6 @@ local function AutoChest(root)
 	root.CFrame = chestTarget.CFrame + Vector3.new(0, 1, 0)
 	root.AssemblyLinearVelocity = Vector3.zero
 	return true
-end
-
--- ================= SHOP HELPERS =================
-local function OwnsFightingStyle(styleName)
-	local lower = string.lower(styleName)
-	for _, tool in ipairs(GetTools()) do
-		if string.find(string.lower(tool.Name), lower, 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
-local function BuyAbility(abilityKey, displayName, price)
-	local owned = LocalPlayer:FindFirstChild("Has" .. abilityKey)
-	if owned and owned.Value then
-		Notify("shop", "You already own " .. displayName, 3)
-		return
-	end
-	local remote = Remotes:FindFirstChild("AbilityTeacherRequest")
-	if not remote then
-		Notify("info", "AbilityTeacherRequest remote not found", 3)
-		return
-	end
-	task.spawn(function()
-		local ok, result = pcall(remote.InvokeServer, remote, "Buy", abilityKey)
-		local status = ok and type(result) == "table" and result.Status
-		if status == "Success" then
-			Notify("shop", displayName .. " purchased for $" .. Fmt(price), 4)
-		elseif status == "Already" then
-			Notify("shop", "You already own " .. displayName, 3)
-		elseif status == "NoMoney" then
-			Notify("shop", ("Not enough Beli for %s ($%s)"):format(displayName, Fmt(price)), 3)
-		else
-			Notify("info", displayName .. ": " .. tostring(status or result), 3)
-		end
-	end)
-end
-
-local function BuyStyle(styleName)
-	if OwnsFightingStyle(styleName) then
-		Notify("shop", "You already own " .. styleName, 3)
-		return
-	end
-	local remote = Remotes:FindFirstChild("BuyFightingStyle")
-	if not remote then
-		Notify("info", "BuyFightingStyle remote not found", 3)
-		return
-	end
-	task.spawn(function()
-		local ok, result = CallRemote(remote, styleName)
-		if ok and result == true then
-			Notify("shop", "Purchased fighting style: " .. styleName, 4)
-		else
-			Notify("info", styleName .. ": " .. (ok and tostring(result) or "Failed / Not enough Beli"), 3)
-		end
-	end)
 end
 
 -- ================= EVENTS & ANTI-AFK =================
@@ -1642,6 +1585,7 @@ local StatLevel, StatBeli, StatQuest, StatEnemy = statusRows[1], statusRows[2], 
 Section("Auto Farm Level")
 ConfigToggle("Auto Farm Level", "AutoFarm", function(on)
 	ResetQuest()
+	hoverAdjustment = 0
 	if not on then
 		StopPatrol()
 		if not CONFIG.AutoBoss and not CONFIG.KillAura then RestoreHitboxes() end
@@ -1712,6 +1656,7 @@ local SelectedWeaponLbl = InputRow("Selected Weapon", CONFIG.SelectedWeapon, "We
 	if box.Text ~= "" then
 		CONFIG.SelectedWeapon = box.Text
 		CONFIG.WeaponMode = "Custom"
+		hoverAdjustment = 0
 		WeaponModeBtn.Text = WEAPON_MODE_LABELS.Custom
 		Notify("farm", "Weapon selected: " .. box.Text, 3)
 	end
@@ -1725,6 +1670,7 @@ WeaponModeBtn.Activated:Connect(function()
 	else
 		CONFIG.WeaponMode = "AutoMelee"
 	end
+	hoverAdjustment = 0
 	WeaponModeBtn.Text = WEAPON_MODE_LABELS[CONFIG.WeaponMode]
 	Notify("farm", WeaponModeBtn.Text, 2)
 end)
@@ -1755,6 +1701,7 @@ local function RefreshWeaponList()
 		btn.Activated:Connect(function()
 			CONFIG.SelectedWeapon = tool.Name
 			CONFIG.WeaponMode = "Custom"
+			hoverAdjustment = 0
 			SelectedWeaponLbl.Text = tool.Name
 			WeaponModeBtn.Text = WEAPON_MODE_LABELS.Custom
 			Notify("farm", "Weapon selected: " .. tool.Name, 3)
@@ -1764,7 +1711,7 @@ local function RefreshWeaponList()
 end
 ActionButton("Refresh Weapon List", nil, RefreshWeaponList)
 
-Section("Safe Distance & Hitbox")
+Section("Safe Distance, Speed & Hitbox")
 ConfigToggle("Expand NPC Hitbox", "ExpandHitbox", function(on)
 	if not on then RestoreHitboxes() end
 end)
@@ -1779,20 +1726,32 @@ InputRow("Hitbox Size (studs)", tostring(CONFIG.HitboxSize), "5 - 500", function
 	box.Text = tostring(CONFIG.HitboxSize)
 end, function() return tostring(CONFIG.HitboxSize) end)
 
-InputRow("Safe Farm Height (studs)", tostring(CONFIG.FarmHeight), "3 - 20", function(box)
+InputRow("Safe Farm Height (studs)", tostring(CONFIG.FarmHeight), "2.5 - 20", function(box)
 	local n = tonumber(box.Text)
-	if n and n >= 3 and n <= 20 then
+	if n and n >= 2.5 and n <= 20 then
 		CONFIG.FarmHeight = n
 		hoverAdjustment = 0
 		Notify("farm", "Farm height: " .. n .. " studs", 3)
 	else
-		Notify("info", "Use a value between 3 and 20", 3)
+		Notify("info", "Use a value between 2.5 and 20", 3)
 	end
 	box.Text = tostring(CONFIG.FarmHeight)
 end, function() return tostring(CONFIG.FarmHeight) end)
 
+InputRow("Attack Delay (s)", tostring(CONFIG.M1Cooldown), "0.05 - 0.5", function(box)
+	local n = tonumber(box.Text)
+	if n and n >= 0.05 and n <= 0.5 then
+		CONFIG.M1Cooldown = n
+		Notify("farm", "Attack delay: " .. n .. "s", 3)
+	else
+		Notify("info", "Use a value between 0.05 and 0.5", 3)
+	end
+	box.Text = tostring(CONFIG.M1Cooldown)
+end, function() return tostring(CONFIG.M1Cooldown) end)
+
 Section("Boss Farm")
 ConfigToggle("Auto Farm Boss", "AutoBoss", function(on)
+	hoverAdjustment = 0
 	if not on then
 		StopPatrol()
 		if not CONFIG.AutoFarm and not CONFIG.KillAura then RestoreHitboxes() end
@@ -1833,6 +1792,7 @@ local function RefreshBossList()
 		btn.Activated:Connect(function()
 			CONFIG.SelectedBoss = boss.Enemy
 			ResetQuest()
+			hoverAdjustment = 0
 			Notify("boss", "Selected boss: " .. boss.Enemy, 3)
 			RefreshBossList()
 		end)
@@ -1842,6 +1802,7 @@ ActionButton("Refresh Boss List", nil, RefreshBossList)
 
 Section("Kill Aura Farm")
 ConfigToggle("Kill Aura (Nearby Mobs)", "KillAura", function(on)
+	hoverAdjustment = 0
 	if on then
 		local root = GetRoot()
 		killAuraOrigin = root and root.Position or nil
@@ -1904,31 +1865,7 @@ ConfigToggle("Farm Chest (Tele All Chests)", "AutoChest", function(on)
 	end
 end)
 
--- ================= TAB 4: SHOP =================
-Page("Shop")
-Section("Abilities")
-local SkyJumpBtn = ActionButton("Buy Sky Jump (Geppo) - $10,000", nil, function()
-	BuyAbility("Geppo", "Sky Jump", 10000)
-end)
-local EnchantBtn = ActionButton("Buy Enchantment (Buso) - $25,000", nil, function()
-	BuyAbility("Buso", "Enchantment", 25000)
-end)
-local FlashStepBtn = ActionButton("Buy Flash Step - $100,000", nil, function()
-	BuyAbility("FlashStep", "Flash Step", 100000)
-end)
-
-Section("Fighting Styles")
-local BlackLegBtn = ActionButton("Buy Black Leg", nil, function()
-	BuyStyle("Black Leg")
-end)
-local ElectricBtn = ActionButton("Buy Electric", nil, function()
-	BuyStyle("Electric")
-end)
-local WaterKungFuBtn = ActionButton("Buy Water Kung Fu", nil, function()
-	BuyStyle("Water Kung Fu")
-end)
-
--- ================= TAB 5: SETTING =================
+-- ================= TAB 4: SETTING =================
 Page("Setting")
 Section("Haki Automation")
 ConfigToggle("Auto Use Enchantment", "AutoBuso")
@@ -1949,6 +1886,7 @@ ActionButton("Save Settings", THEME.Accent, function()
 end)
 ActionButton("Reset Default Settings", nil, function()
 	CONFIG = CloneTable(DEFAULT_CONFIG)
+	hoverAdjustment = 0
 	for _, refresh in ipairs(uiRefreshers) do refresh() end
 	SaveConfig()
 	Notify("info", "Settings reset to default", 3)
@@ -1995,17 +1933,6 @@ task.spawn(function()
 		KenActiveLbl.Text = LocalPlayer:GetAttribute("KenActive") == true and "YES" or "NO"
 		KenExpLbl.Text = ("%s / 5,000"):format(Fmt(GetValue("InstinctExp", 0)))
 		KenDodgesLbl.Text = ("%s / %s"):format(tostring(GetValue("InstinctDodges", 0)), tostring(GetValue("InstinctMaxDodges", 0)))
-
-		local function hasVal(n)
-			local v = LocalPlayer:FindFirstChild("Has" .. n)
-			return v and v.Value == true
-		end
-		SkyJumpBtn.Text = hasVal("Geppo") and "Sky Jump (Geppo) [OWNED]" or "Buy Sky Jump (Geppo) - $10,000"
-		EnchantBtn.Text = hasVal("Buso") and "Enchantment (Buso) [OWNED]" or "Buy Enchantment (Buso) - $25,000"
-		FlashStepBtn.Text = hasVal("FlashStep") and "Flash Step [OWNED]" or "Buy Flash Step - $100,000"
-		BlackLegBtn.Text = OwnsFightingStyle("Black Leg") and "Black Leg [OWNED]" or "Buy Black Leg"
-		ElectricBtn.Text = OwnsFightingStyle("Electric") and "Electric [OWNED]" or "Buy Electric"
-		WaterKungFuBtn.Text = OwnsFightingStyle("Water Kung Fu") and "Water Kung Fu [OWNED]" or "Buy Water Kung Fu"
 
 		local anyActive = CONFIG.AutoFarm or CONFIG.AutoBoss or CONFIG.KillAura or CONFIG.AutoKenFarm or CONFIG.AutoChest or CONFIG.AutoBusoFarm
 		StatusDot.BackgroundColor3 = anyActive and THEME.Success or THEME.Muted
