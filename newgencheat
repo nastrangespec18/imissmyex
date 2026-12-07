@@ -45,11 +45,11 @@ local DEFAULT_CONFIG = {
 	WeaponMode = "AutoMelee", -- "AutoMelee" | "AutoSword" | "Custom"
 	SelectedWeapon = "Combat",
 	ExpandHitbox = true,
-	HitboxSize = 25,
-	FarmHeight = 5,
+	HitboxSize = 18,
+	FarmHeight = 4,
 	UpdateDelay = 0.01,
 	FastAttack = true,
-	FastAttackHits = 3,
+	FastAttackHits = 2,
 	M1Cooldown = 0.01,
 	PatrolSpeed = 0.5,
 	-- Stat
@@ -415,7 +415,6 @@ local function GetToolSkillConfig(tool)
 	if not setup or not setup:IsA("ModuleScript") then return nil end
 	local ok, config = pcall(require, setup)
 	if not ok or type(config) ~= "table" then return nil end
-	-- Strip client-side M1 cooldowns if exposed in the module table
 	for _, cdKey in ipairs({ "Cooldown", "M1Cooldown", "AttackCooldown", "Delay", "SwingDelay", "Debounce" }) do
 		if type(config[cdKey]) == "number" then
 			config[cdKey] = 0
@@ -449,22 +448,33 @@ local function BuffSinglePart(part, targetSize, transparency)
 	part.Transparency = transparency
 end
 
+local function DampenEnemyKnockback(enemy)
+	for _, obj in ipairs(enemy:GetChildren()) do
+		if obj:IsA("BasePart") then
+			pcall(function()
+				obj.AssemblyLinearVelocity = Vector3.zero
+				obj.AssemblyAngularVelocity = Vector3.zero
+			end)
+		end
+	end
+end
+
 local function ApplyHitbox(enemy)
 	if not enemy then return end
 	local s = CONFIG.HitboxSize
 	local rootSize = Vector3.new(s, s, s)
-	local bodyScale = math.clamp(s * 0.45, 4, 45)
+	local bodyScale = math.clamp(s * 0.4, 4, 30)
 	local bodySize = Vector3.new(bodyScale, bodyScale, bodyScale)
 
 	local rootPart = enemy:FindFirstChild("HumanoidRootPart")
 	if rootPart then
-		BuffSinglePart(rootPart, rootSize, 0.75)
+		BuffSinglePart(rootPart, rootSize, 0.8)
 	end
 
 	for _, partName in ipairs({ "UpperTorso", "Torso", "Head" }) do
 		local part = enemy:FindFirstChild(partName)
 		if part then
-			BuffSinglePart(part, bodySize, partName == "Head" and 0.65 or 0.85)
+			BuffSinglePart(part, bodySize, partName == "Head" and 0.7 or 0.85)
 		end
 	end
 end
@@ -632,7 +642,7 @@ local function Attack(tool)
 	end
 	lastM1 = os.clock()
 
-	local bursts = CONFIG.FastAttack and math.clamp(math.floor(CONFIG.FastAttackHits or 3), 1, 10) or 1
+	local bursts = CONFIG.FastAttack and math.clamp(math.floor(CONFIG.FastAttackHits or 2), 1, 10) or 1
 	local remotes = GetToolAttackRemotes(tool)
 
 	for _ = 1, bursts do
@@ -711,9 +721,10 @@ local function Patrol(root, enemyName)
 	patrolTween:Play()
 end
 
--- Keeps learned hover height across mobs so hits connect immediately without wasting swings
+-- Resyncs onto true target position when knockback/desync causes missed hits
 local function EngageTarget(root, target, tool)
 	activeCombatTarget = target
+	DampenEnemyKnockback(target)
 	if CONFIG.ExpandHitbox then
 		ApplyHitbox(target)
 	end
@@ -726,39 +737,43 @@ local function EngageTarget(root, target, tool)
 		lastTargetHp = targetHum and targetHum.Health or 0
 		lastTargetDmgTime = now
 		lastAdjustTime = now
+		hoverAdjustment = 0
 	elseif targetHum then
 		if targetHum.Health < lastTargetHp then
 			lastTargetHp = targetHum.Health
 			lastTargetDmgTime = now
 		else
 			local elapsed = now - lastTargetDmgTime
-			if elapsed >= 5 then
-				enemyIgnore[target] = now + 10
+			if elapsed >= 2.2 then
+				enemyIgnore[target] = now + 5
 				lastTarget = nil
 				activeCombatTarget = nil
-				NotifyEvery("skipmob", 5, "farm", "NPC took no damage, switching target", 2)
+				hoverAdjustment = 0
+				NotifyEvery("skipmob", 3, "farm", "Target desynced/no dmg, switching mob", 2)
 				return
-			elseif elapsed >= 0.8 and now - lastAdjustTime >= 0.35 then
+			elseif elapsed >= 0.55 and now - lastAdjustTime >= 0.25 then
 				lastAdjustTime = now
-				hoverAdjustment = math.min(hoverAdjustment + 0.8, math.max(CONFIG.FarmHeight - 2.5, 0))
+				hoverAdjustment = math.min(hoverAdjustment + 1.2, math.max(CONFIG.FarmHeight - 2.0, 0))
 			end
 		end
 	end
 
 	local targetRoot = target.HumanoidRootPart
-	local hitPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso") or targetRoot
-	local vel = targetRoot.AssemblyLinearVelocity
-	local lead = vel * 0.05
+	local anchorPos = targetRoot.Position
+	local elapsedNoDmg = now - lastTargetDmgTime
 
-	if (now - lastTargetDmgTime) >= 2.2 then
-		local behind = hitPart.Position + lead - targetRoot.CFrame.LookVector * 3.0 + Vector3.new(0, 0.3, 0)
-		root.CFrame = CFrame.lookAt(behind, hitPart.Position + lead)
+	if elapsedNoDmg >= 0.55 then
+		-- Snap directly onto current root position to counter knockback/position desync
+		local snapPos = anchorPos + Vector3.new(0, 1.5, 0)
+		root.CFrame = CFrame.lookAt(snapPos, anchorPos)
 	else
-		local effectiveHeight = math.max(CONFIG.FarmHeight - hoverAdjustment, 2.5)
-		local safeAbove = targetRoot.Position + lead + Vector3.new(0, effectiveHeight, 0.8)
-		root.CFrame = CFrame.lookAt(safeAbove, targetRoot.Position + lead)
+		local effectiveHeight = math.max(CONFIG.FarmHeight - hoverAdjustment, 2.2)
+		local safeAbove = anchorPos + Vector3.new(0, effectiveHeight, 0.5)
+		root.CFrame = CFrame.lookAt(safeAbove, anchorPos)
 	end
+
 	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
 	Attack(tool)
 end
 
@@ -1101,7 +1116,6 @@ task.spawn(function()
 end)
 
 -- ================= MAIN LOOPS =================
--- High-frequency attack loop every frame while Auto Farm / Boss / KillAura has an active target
 RunService.RenderStepped:Connect(function()
 	if not CONFIG.FastAttack then return end
 	if not (CONFIG.AutoFarm or CONFIG.AutoBoss or CONFIG.KillAura) then return end
