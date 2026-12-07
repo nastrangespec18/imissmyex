@@ -41,16 +41,11 @@ local DEFAULT_CONFIG = {
 	IgnoreBossQuests = false,
 	QuestMode = "Auto",
 	ManualQuest = nil,
-	-- Weapon & Hitbox
+	-- Weapon
 	WeaponMode = "AutoMelee", -- "AutoMelee" | "AutoSword" | "Custom"
 	SelectedWeapon = "Combat",
-	ExpandHitbox = true,
-	HitboxSize = 18,
-	FarmHeight = 4,
-	UpdateDelay = 0.01,
-	FastAttack = true,
-	FastAttackHits = 2,
-	M1Cooldown = 0.01,
+	UpdateDelay = 0.05,
+	M1Cooldown = 0.1,
 	PatrolSpeed = 0.5,
 	-- Stat
 	AutoStats = false,
@@ -147,7 +142,6 @@ for _, name in ipairs(SWORD_NAMES) do
 end
 
 local HAKI_MARKERS = { "Buso", "HasBuso", "Haki", "Enhancement", "Armament", "BusoArm", "HakiAura" }
-local LOW_MASS_PROPS = PhysicalProperties.new(0.01, 0, 0, 0, 0)
 
 -- ================= STATE =================
 local currentQuestKey, startedQuestKey = nil, nil
@@ -156,7 +150,6 @@ local lastQuestTry, lastM1, lastUpdate, combo = 0, 0, 0, 1
 local patrolAngle, patrolTween = 0, nil
 local lastStats, lastBuso, lastKen, lastBusoSpam, kenPausedUntil = 0, 0, 0, 0, 0
 local killAuraOrigin = nil
-local activeCombatTarget = nil
 
 -- ================= NOTIFICATIONS =================
 local STYLES = {
@@ -400,13 +393,10 @@ local function StartQuest(quest)
 	end)
 end
 
--- ================= WEAPON SELECTION & HITBOX =================
+-- ================= WEAPON SELECTION =================
 local skillConfigCache = setmetatable({}, { __mode = "k" })
-local toolRemotesCache = setmetatable({}, { __mode = "k" })
-local originalHitboxes = setmetatable({}, { __mode = "k" })
 local enemyIgnore = setmetatable({}, { __mode = "k" })
 local lastTarget, lastTargetHp, lastTargetDmgTime = nil, 0, 0
-local hoverAdjustment, lastAdjustTime = 0, 0
 
 local function GetToolSkillConfig(tool)
 	local cached = skillConfigCache[tool]
@@ -415,85 +405,8 @@ local function GetToolSkillConfig(tool)
 	if not setup or not setup:IsA("ModuleScript") then return nil end
 	local ok, config = pcall(require, setup)
 	if not ok or type(config) ~= "table" then return nil end
-	for _, cdKey in ipairs({ "Cooldown", "M1Cooldown", "AttackCooldown", "Delay", "SwingDelay", "Debounce" }) do
-		if type(config[cdKey]) == "number" then
-			config[cdKey] = 0
-		end
-	end
 	skillConfigCache[tool] = config
 	return config
-end
-
-local function BuffSinglePart(part, targetSize, transparency)
-	if not part or not part:IsA("BasePart") then return end
-	if not originalHitboxes[part] then
-		originalHitboxes[part] = {
-			Size = part.Size,
-			Transparency = part.Transparency,
-			CanCollide = part.CanCollide,
-			CanTouch = part.CanTouch,
-			CanQuery = part.CanQuery,
-			Massless = part.Massless,
-			PhysProps = part.CustomPhysicalProperties,
-		}
-	end
-	if part.Size ~= targetSize then
-		part.Size = targetSize
-	end
-	part.CustomPhysicalProperties = LOW_MASS_PROPS
-	part.CanCollide = false
-	part.CanTouch = true
-	part.CanQuery = true
-	part.Massless = true
-	part.Transparency = transparency
-end
-
-local function DampenEnemyKnockback(enemy)
-	for _, obj in ipairs(enemy:GetChildren()) do
-		if obj:IsA("BasePart") then
-			pcall(function()
-				obj.AssemblyLinearVelocity = Vector3.zero
-				obj.AssemblyAngularVelocity = Vector3.zero
-			end)
-		end
-	end
-end
-
-local function ApplyHitbox(enemy)
-	if not enemy then return end
-	local s = CONFIG.HitboxSize
-	local rootSize = Vector3.new(s, s, s)
-	local bodyScale = math.clamp(s * 0.4, 4, 30)
-	local bodySize = Vector3.new(bodyScale, bodyScale, bodyScale)
-
-	local rootPart = enemy:FindFirstChild("HumanoidRootPart")
-	if rootPart then
-		BuffSinglePart(rootPart, rootSize, 0.8)
-	end
-
-	for _, partName in ipairs({ "UpperTorso", "Torso", "Head" }) do
-		local part = enemy:FindFirstChild(partName)
-		if part then
-			BuffSinglePart(part, bodySize, partName == "Head" and 0.7 or 0.85)
-		end
-	end
-end
-
-local function RestoreHitboxes()
-	for part, orig in pairs(originalHitboxes) do
-		if part and part.Parent then
-			pcall(function()
-				part.Size = orig.Size
-				part.Transparency = orig.Transparency
-				part.CanCollide = orig.CanCollide
-				part.CanTouch = orig.CanTouch
-				part.CanQuery = orig.CanQuery
-				part.Massless = orig.Massless
-				part.CustomPhysicalProperties = orig.PhysProps
-			end)
-		end
-	end
-	table.clear(originalHitboxes)
 end
 
 local function GetWeaponAttrType(tool)
@@ -585,81 +498,43 @@ local function EquipTool()
 	return nil
 end
 
-local function GetToolAttackRemotes(tool)
-	if not tool then return {} end
-	local cached = toolRemotesCache[tool]
-	if cached then return cached end
-
-	local list, seen = {}, {}
-	local function addRemote(obj)
-		if typeof(obj) == "Instance" and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) and not seen[obj] then
-			seen[obj] = true
-			table.insert(list, obj)
-		end
-	end
-
+local function FindAttackRemote(tool)
+	if not tool then return nil end
 	for _, name in ipairs({ "Remote", "M1", "Attack", "Combat", "Melee", "Swing", "Hit", "BasicAttack" }) do
-		addRemote(tool:FindFirstChild(name))
-	end
-	for _, desc in ipairs(tool:GetDescendants()) do
-		if desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
-			local n = string.lower(desc.Name)
-			if string.find(n, "remote", 1, true) or string.find(n, "m1", 1, true) or string.find(n, "attack", 1, true) or string.find(n, "hit", 1, true) or string.find(n, "swing", 1, true) then
-				addRemote(desc)
-			end
+		local obj = tool:FindFirstChild(name)
+		if obj and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
+			return obj
 		end
 	end
-
 	local config = GetToolSkillConfig(tool)
 	if config then
-		addRemote(config.M1Remote)
-		addRemote(config.AttackRemote)
-		addRemote(config.BasicRemote)
-		addRemote(config.Remote)
-	end
-
-	toolRemotesCache[tool] = list
-	return list
-end
-
-local function ResetWeaponAttributes(tool)
-	for _, attr in ipairs({ "Cooldown", "AttackCooldown", "Debounce", "Swinging", "Attacking" }) do
-		local val = tool:GetAttribute(attr)
-		if type(val) == "boolean" and val == true then
-			tool:SetAttribute(attr, false)
-		elseif type(val) == "number" and val > 0 then
-			tool:SetAttribute(attr, 0)
+		local r = config.M1Remote or config.AttackRemote or config.BasicRemote
+		if typeof(r) == "Instance" and (r:IsA("RemoteEvent") or r:IsA("RemoteFunction")) then
+			return r
 		end
 	end
+	return nil
 end
 
 local function Attack(tool)
 	local char = LocalPlayer.Character
 	if not tool or not char or tool.Parent ~= char then return end
-
-	if not CONFIG.FastAttack then
-		if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
-	end
+	if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
 	lastM1 = os.clock()
 
-	local bursts = CONFIG.FastAttack and math.clamp(math.floor(CONFIG.FastAttackHits or 2), 1, 10) or 1
-	local remotes = GetToolAttackRemotes(tool)
+	tool.Enabled = true
+	pcall(tool.Activate, tool)
 
-	for _ = 1, bursts do
-		tool.Enabled = true
-		ResetWeaponAttributes(tool)
-		pcall(tool.Activate, tool)
-
-		for _, remote in ipairs(remotes) do
-			if remote:IsA("RemoteEvent") then
-				remote:FireServer(combo)
-			elseif remote:IsA("RemoteFunction") then
-				task.spawn(pcall, remote.InvokeServer, remote, combo)
-			end
+	local remote = FindAttackRemote(tool)
+	if remote then
+		if remote:IsA("RemoteEvent") then
+			remote:FireServer(combo)
+		elseif remote:IsA("RemoteFunction") then
+			task.spawn(pcall, remote.InvokeServer, remote, combo)
 		end
-
-		combo = combo % 4 + 1
 	end
+
+	combo = combo % 4 + 1
 end
 
 -- ================= ENEMY FINDING & COMBAT =================
@@ -721,14 +596,7 @@ local function Patrol(root, enemyName)
 	patrolTween:Play()
 end
 
--- Resyncs onto true target position when knockback/desync causes missed hits
 local function EngageTarget(root, target, tool)
-	activeCombatTarget = target
-	DampenEnemyKnockback(target)
-	if CONFIG.ExpandHitbox then
-		ApplyHitbox(target)
-	end
-
 	local targetHum = target:FindFirstChildOfClass("Humanoid")
 	local now = os.clock()
 
@@ -736,69 +604,35 @@ local function EngageTarget(root, target, tool)
 		lastTarget = target
 		lastTargetHp = targetHum and targetHum.Health or 0
 		lastTargetDmgTime = now
-		lastAdjustTime = now
-		hoverAdjustment = 0
 	elseif targetHum then
 		if targetHum.Health < lastTargetHp then
 			lastTargetHp = targetHum.Health
 			lastTargetDmgTime = now
-		else
-			local elapsed = now - lastTargetDmgTime
-			if elapsed >= 2.2 then
-				enemyIgnore[target] = now + 5
-				lastTarget = nil
-				activeCombatTarget = nil
-				hoverAdjustment = 0
-				NotifyEvery("skipmob", 3, "farm", "Target desynced/no dmg, switching mob", 2)
-				return
-			elseif elapsed >= 0.55 and now - lastAdjustTime >= 0.25 then
-				lastAdjustTime = now
-				hoverAdjustment = math.min(hoverAdjustment + 1.2, math.max(CONFIG.FarmHeight - 2.0, 0))
-			end
+		elseif (now - lastTargetDmgTime) >= 5 then
+			enemyIgnore[target] = now + 10
+			lastTarget = nil
+			NotifyEvery("skipmob", 5, "farm", "NPC took no damage, switching target", 2)
+			return
 		end
 	end
 
 	local targetRoot = target.HumanoidRootPart
-	local anchorPos = targetRoot.Position
-	local elapsedNoDmg = now - lastTargetDmgTime
-
-	if elapsedNoDmg >= 0.55 then
-		-- Snap directly onto current root position to counter knockback/position desync
-		local snapPos = anchorPos + Vector3.new(0, 1.5, 0)
-		root.CFrame = CFrame.lookAt(snapPos, anchorPos)
-	else
-		local effectiveHeight = math.max(CONFIG.FarmHeight - hoverAdjustment, 2.2)
-		local safeAbove = anchorPos + Vector3.new(0, effectiveHeight, 0.5)
-		root.CFrame = CFrame.lookAt(safeAbove, anchorPos)
-	end
-
+	local hitPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso") or targetRoot
+	local pos = hitPart.Position - targetRoot.CFrame.LookVector * 3 + Vector3.new(0, 1, 0)
+	root.CFrame = CFrame.lookAt(pos, hitPart.Position)
 	root.AssemblyLinearVelocity = Vector3.zero
-	root.AssemblyAngularVelocity = Vector3.zero
 	Attack(tool)
 end
 
 local function FarmLevel(root)
 	local quest = CONFIG.QuestMode == "Manual" and CONFIG.ManualQuest or GetBestQuest()
-	if not quest then activeCombatTarget = nil return end
+	if not quest then return end
 	StartQuest(quest)
 	local tool = EquipTool()
-
-	if CONFIG.ExpandHitbox then
-		local enemies = workspace:FindFirstChild("Enemies")
-		if enemies then
-			for _, enemy in ipairs(enemies:GetChildren()) do
-				local hum = enemy:FindFirstChildOfClass("Humanoid")
-				if hum and hum.Health > 0 and string.find(enemy.Name, quest.Enemy, 1, true) then
-					ApplyHitbox(enemy)
-				end
-			end
-		end
-	end
 
 	local target = FindEnemy(quest.Enemy, root)
 	if not target then
 		lastTarget = nil
-		activeCombatTarget = nil
 		Patrol(root, quest.Enemy)
 		return
 	end
@@ -808,7 +642,6 @@ end
 
 local function FarmBoss(root)
 	if not CONFIG.SelectedBoss then
-		activeCombatTarget = nil
 		NotifyEvery("noboss_sel", 15, "boss", "Select a boss in Autofarm -> Boss Farm", 3)
 		return
 	end
@@ -830,7 +663,6 @@ local function FarmBoss(root)
 	local target = FindEnemy(CONFIG.SelectedBoss, root)
 	if not target then
 		lastTarget = nil
-		activeCombatTarget = nil
 		local spawnPos = GetSpawnPosition(CONFIG.SelectedBoss)
 		if spawnPos then
 			StopPatrol()
@@ -850,7 +682,7 @@ end
 local function KillAura(root)
 	if not killAuraOrigin then killAuraOrigin = root.Position end
 	local enemies = workspace:FindFirstChild("Enemies")
-	if not enemies then activeCombatTarget = nil return end
+	if not enemies then return end
 
 	local now = os.clock()
 	local best, bestDist = nil, math.huge
@@ -858,7 +690,6 @@ local function KillAura(root)
 		if IsAliveEnemy(enemy, now) then
 			local part = enemy.HumanoidRootPart
 			if (part.Position - killAuraOrigin).Magnitude <= CONFIG.KillAuraRange then
-				if CONFIG.ExpandHitbox then ApplyHitbox(enemy) end
 				local dist = (root.Position - part.Position).Magnitude
 				if dist < bestDist then
 					best, bestDist = enemy, dist
@@ -869,7 +700,6 @@ local function KillAura(root)
 
 	if not best then
 		lastTarget = nil
-		activeCombatTarget = nil
 		NotifyEvery("killaura_wait", 15, "farm", "Kill Aura: waiting for nearby mobs", 3)
 		return
 	end
@@ -1099,9 +929,7 @@ end)
 
 LocalPlayer.CharacterAdded:Connect(function()
 	lastTarget = nil
-	activeCombatTarget = nil
 	killAuraOrigin = nil
-	hoverAdjustment = 0
 	Notify("info", "Character respawned", 2)
 end)
 
@@ -1115,24 +943,10 @@ task.spawn(function()
 	end)
 end)
 
--- ================= MAIN LOOPS =================
-RunService.RenderStepped:Connect(function()
-	if not CONFIG.FastAttack then return end
-	if not (CONFIG.AutoFarm or CONFIG.AutoBoss or CONFIG.KillAura) then return end
-	local target = activeCombatTarget
-	if not target or not target.Parent or not IsAliveEnemy(target, os.clock()) then return end
-	local root, char = GetRoot()
-	if not root or not char then return end
-	local tool = char:FindFirstChildOfClass("Tool")
-	if tool then
-		Attack(tool)
-	end
-end)
-
+-- ================= MAIN LOOP =================
 RunService.Heartbeat:Connect(function()
 	local now = os.clock()
-	local effectiveDelay = CONFIG.FastAttack and 0.01 or CONFIG.UpdateDelay
-	if now - lastUpdate < effectiveDelay then return end
+	if now - lastUpdate < CONFIG.UpdateDelay then return end
 	lastUpdate = now
 
 	if CONFIG.AutoStats then AutoStats() end
@@ -1146,9 +960,9 @@ RunService.Heartbeat:Connect(function()
 	end
 
 	local root = GetRoot()
-	if not root then activeCombatTarget = nil return end
-	if CONFIG.AutoKenFarm and AutoKenFarm(root) then activeCombatTarget = nil return end
-	if CONFIG.AutoChest and AutoChest(root) then activeCombatTarget = nil return end
+	if not root then return end
+	if CONFIG.AutoKenFarm and AutoKenFarm(root) then return end
+	if CONFIG.AutoChest and AutoChest(root) then return end
 	if CONFIG.KillAura then
 		KillAura(root)
 		return
@@ -1157,11 +971,7 @@ RunService.Heartbeat:Connect(function()
 		FarmBoss(root)
 		return
 	end
-	if CONFIG.AutoFarm then
-		FarmLevel(root)
-		return
-	end
-	activeCombatTarget = nil
+	if CONFIG.AutoFarm then FarmLevel(root) end
 end)
 
 -- ================= MODERN MINIMALIST INTERFACE =================
@@ -1699,12 +1509,7 @@ local StatLevel, StatBeli, StatQuest, StatEnemy = statusRows[1], statusRows[2], 
 Section("Auto Farm Level")
 ConfigToggle("Auto Farm Level", "AutoFarm", function(on)
 	ResetQuest()
-	hoverAdjustment = 0
-	if not on then
-		activeCombatTarget = nil
-		StopPatrol()
-		if not CONFIG.AutoBoss and not CONFIG.KillAura then RestoreHitboxes() end
-	end
+	if not on then StopPatrol() end
 end)
 
 local ModeButton = ActionButton(
@@ -1771,7 +1576,6 @@ local SelectedWeaponLbl = InputRow("Selected Weapon", CONFIG.SelectedWeapon, "We
 	if box.Text ~= "" then
 		CONFIG.SelectedWeapon = box.Text
 		CONFIG.WeaponMode = "Custom"
-		hoverAdjustment = 0
 		WeaponModeBtn.Text = WEAPON_MODE_LABELS.Custom
 		Notify("farm", "Weapon selected: " .. box.Text, 3)
 	end
@@ -1785,7 +1589,6 @@ WeaponModeBtn.Activated:Connect(function()
 	else
 		CONFIG.WeaponMode = "AutoMelee"
 	end
-	hoverAdjustment = 0
 	WeaponModeBtn.Text = WEAPON_MODE_LABELS[CONFIG.WeaponMode]
 	Notify("farm", WeaponModeBtn.Text, 2)
 end)
@@ -1816,7 +1619,6 @@ local function RefreshWeaponList()
 		btn.Activated:Connect(function()
 			CONFIG.SelectedWeapon = tool.Name
 			CONFIG.WeaponMode = "Custom"
-			hoverAdjustment = 0
 			SelectedWeaponLbl.Text = tool.Name
 			WeaponModeBtn.Text = WEAPON_MODE_LABELS.Custom
 			Notify("farm", "Weapon selected: " .. tool.Name, 3)
@@ -1826,64 +1628,9 @@ local function RefreshWeaponList()
 end
 ActionButton("Refresh Weapon List", nil, RefreshWeaponList)
 
-Section("Safe Distance, Speed & Hitbox")
-ConfigToggle("Fast Attack (Max Speed)", "FastAttack")
-InputRow("Hits Per Tick (1 - 10)", tostring(CONFIG.FastAttackHits), "1 - 10", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 1 and n <= 10 then
-		CONFIG.FastAttackHits = math.floor(n)
-		Notify("farm", "Hits per tick: " .. CONFIG.FastAttackHits, 3)
-	else
-		Notify("info", "Use a value between 1 and 10", 3)
-	end
-	box.Text = tostring(CONFIG.FastAttackHits)
-end, function() return tostring(CONFIG.FastAttackHits) end)
-
-ConfigToggle("Expand NPC Hitbox", "ExpandHitbox", function(on)
-	if not on then RestoreHitboxes() end
-end)
-InputRow("Hitbox Size (studs)", tostring(CONFIG.HitboxSize), "5 - 500", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 5 and n <= 500 then
-		CONFIG.HitboxSize = n
-		Notify("farm", "Hitbox size: " .. n, 3)
-	else
-		Notify("info", "Use a value between 5 and 500", 3)
-	end
-	box.Text = tostring(CONFIG.HitboxSize)
-end, function() return tostring(CONFIG.HitboxSize) end)
-
-InputRow("Safe Farm Height (studs)", tostring(CONFIG.FarmHeight), "2.5 - 20", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 2.5 and n <= 20 then
-		CONFIG.FarmHeight = n
-		hoverAdjustment = 0
-		Notify("farm", "Farm height: " .. n .. " studs", 3)
-	else
-		Notify("info", "Use a value between 2.5 and 20", 3)
-	end
-	box.Text = tostring(CONFIG.FarmHeight)
-end, function() return tostring(CONFIG.FarmHeight) end)
-
-InputRow("Attack Delay (s)", tostring(CONFIG.M1Cooldown), "0 - 0.5", function(box)
-	local n = tonumber(box.Text)
-	if n and n >= 0 and n <= 0.5 then
-		CONFIG.M1Cooldown = n
-		Notify("farm", "Attack delay: " .. n .. "s", 3)
-	else
-		Notify("info", "Use a value between 0 and 0.5", 3)
-	end
-	box.Text = tostring(CONFIG.M1Cooldown)
-end, function() return tostring(CONFIG.M1Cooldown) end)
-
 Section("Boss Farm")
 ConfigToggle("Auto Farm Boss", "AutoBoss", function(on)
-	hoverAdjustment = 0
-	if not on then
-		activeCombatTarget = nil
-		StopPatrol()
-		if not CONFIG.AutoFarm and not CONFIG.KillAura then RestoreHitboxes() end
-	end
+	if not on then StopPatrol() end
 end)
 ConfigToggle("Auto Accept Boss Quest", "TakeBossQuest")
 
@@ -1920,7 +1667,6 @@ local function RefreshBossList()
 		btn.Activated:Connect(function()
 			CONFIG.SelectedBoss = boss.Enemy
 			ResetQuest()
-			hoverAdjustment = 0
 			Notify("boss", "Selected boss: " .. boss.Enemy, 3)
 			RefreshBossList()
 		end)
@@ -1930,14 +1676,11 @@ ActionButton("Refresh Boss List", nil, RefreshBossList)
 
 Section("Kill Aura Farm")
 ConfigToggle("Kill Aura (Nearby Mobs)", "KillAura", function(on)
-	hoverAdjustment = 0
 	if on then
 		local root = GetRoot()
 		killAuraOrigin = root and root.Position or nil
 	else
-		activeCombatTarget = nil
 		StopPatrol()
-		if not CONFIG.AutoFarm and not CONFIG.AutoBoss then RestoreHitboxes() end
 	end
 end)
 InputRow("Kill Aura Distance (studs)", tostring(CONFIG.KillAuraRange), "50 - 5000", function(box)
@@ -2015,7 +1758,6 @@ ActionButton("Save Settings", THEME.Accent, function()
 end)
 ActionButton("Reset Default Settings", nil, function()
 	CONFIG = CloneTable(DEFAULT_CONFIG)
-	hoverAdjustment = 0
 	for _, refresh in ipairs(uiRefreshers) do refresh() end
 	SaveConfig()
 	Notify("info", "Settings reset to default", 3)
