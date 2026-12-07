@@ -618,8 +618,9 @@ local function EngageTarget(root, target, tool)
 
 	local targetRoot = target.HumanoidRootPart
 	local hitPart = target:FindFirstChild("UpperTorso") or target:FindFirstChild("Torso") or targetRoot
-	local pos = hitPart.Position - targetRoot.CFrame.LookVector * 3 + Vector3.new(0, 1, 0)
-	root.CFrame = CFrame.lookAt(pos, hitPart.Position)
+	local aimPos = hitPart.Position
+	local pos = aimPos - targetRoot.CFrame.LookVector * 3 + Vector3.new(0, 1, 0)
+	root.CFrame = CFrame.lookAt(pos, aimPos)
 	root.AssemblyLinearVelocity = Vector3.zero
 	Attack(tool)
 end
