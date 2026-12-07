@@ -47,8 +47,10 @@ local DEFAULT_CONFIG = {
 	ExpandHitbox = true,
 	HitboxSize = 25,
 	FarmHeight = 5,
-	UpdateDelay = 0.05,
-	M1Cooldown = 0.1,
+	UpdateDelay = 0.01,
+	FastAttack = true,
+	FastAttackHits = 3,
+	M1Cooldown = 0.01,
 	PatrolSpeed = 0.5,
 	-- Stat
 	AutoStats = false,
@@ -154,6 +156,7 @@ local lastQuestTry, lastM1, lastUpdate, combo = 0, 0, 0, 1
 local patrolAngle, patrolTween = 0, nil
 local lastStats, lastBuso, lastKen, lastBusoSpam, kenPausedUntil = 0, 0, 0, 0, 0
 local killAuraOrigin = nil
+local activeCombatTarget = nil
 
 -- ================= NOTIFICATIONS =================
 local STYLES = {
@@ -399,6 +402,7 @@ end
 
 -- ================= WEAPON SELECTION & HITBOX =================
 local skillConfigCache = setmetatable({}, { __mode = "k" })
+local toolRemotesCache = setmetatable({}, { __mode = "k" })
 local originalHitboxes = setmetatable({}, { __mode = "k" })
 local enemyIgnore = setmetatable({}, { __mode = "k" })
 local lastTarget, lastTargetHp, lastTargetDmgTime = nil, 0, 0
@@ -411,6 +415,12 @@ local function GetToolSkillConfig(tool)
 	if not setup or not setup:IsA("ModuleScript") then return nil end
 	local ok, config = pcall(require, setup)
 	if not ok or type(config) ~= "table" then return nil end
+	-- Strip client-side M1 cooldowns if exposed in the module table
+	for _, cdKey in ipairs({ "Cooldown", "M1Cooldown", "AttackCooldown", "Delay", "SwingDelay", "Debounce" }) do
+		if type(config[cdKey]) == "number" then
+			config[cdKey] = 0
+		end
+	end
 	skillConfigCache[tool] = config
 	return config
 end
@@ -565,43 +575,81 @@ local function EquipTool()
 	return nil
 end
 
-local function FindAttackRemote(tool)
-	if not tool then return nil end
-	for _, name in ipairs({ "Remote", "M1", "Attack", "Combat", "Melee", "Swing", "Hit", "BasicAttack" }) do
-		local obj = tool:FindFirstChild(name)
-		if obj and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) then
-			return obj
+local function GetToolAttackRemotes(tool)
+	if not tool then return {} end
+	local cached = toolRemotesCache[tool]
+	if cached then return cached end
+
+	local list, seen = {}, {}
+	local function addRemote(obj)
+		if typeof(obj) == "Instance" and (obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction")) and not seen[obj] then
+			seen[obj] = true
+			table.insert(list, obj)
 		end
 	end
+
+	for _, name in ipairs({ "Remote", "M1", "Attack", "Combat", "Melee", "Swing", "Hit", "BasicAttack" }) do
+		addRemote(tool:FindFirstChild(name))
+	end
+	for _, desc in ipairs(tool:GetDescendants()) do
+		if desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
+			local n = string.lower(desc.Name)
+			if string.find(n, "remote", 1, true) or string.find(n, "m1", 1, true) or string.find(n, "attack", 1, true) or string.find(n, "hit", 1, true) or string.find(n, "swing", 1, true) then
+				addRemote(desc)
+			end
+		end
+	end
+
 	local config = GetToolSkillConfig(tool)
 	if config then
-		local r = config.M1Remote or config.AttackRemote or config.BasicRemote
-		if typeof(r) == "Instance" and (r:IsA("RemoteEvent") or r:IsA("RemoteFunction")) then
-			return r
+		addRemote(config.M1Remote)
+		addRemote(config.AttackRemote)
+		addRemote(config.BasicRemote)
+		addRemote(config.Remote)
+	end
+
+	toolRemotesCache[tool] = list
+	return list
+end
+
+local function ResetWeaponAttributes(tool)
+	for _, attr in ipairs({ "Cooldown", "AttackCooldown", "Debounce", "Swinging", "Attacking" }) do
+		local val = tool:GetAttribute(attr)
+		if type(val) == "boolean" and val == true then
+			tool:SetAttribute(attr, false)
+		elseif type(val) == "number" and val > 0 then
+			tool:SetAttribute(attr, 0)
 		end
 	end
-	return nil
 end
 
 local function Attack(tool)
 	local char = LocalPlayer.Character
 	if not tool or not char or tool.Parent ~= char then return end
-	if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
+
+	if not CONFIG.FastAttack then
+		if os.clock() - lastM1 < CONFIG.M1Cooldown then return end
+	end
 	lastM1 = os.clock()
 
-	tool.Enabled = true
-	pcall(tool.Activate, tool)
+	local bursts = CONFIG.FastAttack and math.clamp(math.floor(CONFIG.FastAttackHits or 3), 1, 10) or 1
+	local remotes = GetToolAttackRemotes(tool)
 
-	local remote = FindAttackRemote(tool)
-	if remote then
-		if remote:IsA("RemoteEvent") then
-			remote:FireServer(combo)
-		elseif remote:IsA("RemoteFunction") then
-			task.spawn(pcall, remote.InvokeServer, remote, combo)
+	for _ = 1, bursts do
+		tool.Enabled = true
+		ResetWeaponAttributes(tool)
+		pcall(tool.Activate, tool)
+
+		for _, remote in ipairs(remotes) do
+			if remote:IsA("RemoteEvent") then
+				remote:FireServer(combo)
+			elseif remote:IsA("RemoteFunction") then
+				task.spawn(pcall, remote.InvokeServer, remote, combo)
+			end
 		end
-	end
 
-	combo = combo % 4 + 1
+		combo = combo % 4 + 1
+	end
 end
 
 -- ================= ENEMY FINDING & COMBAT =================
@@ -665,6 +713,7 @@ end
 
 -- Keeps learned hover height across mobs so hits connect immediately without wasting swings
 local function EngageTarget(root, target, tool)
+	activeCombatTarget = target
 	if CONFIG.ExpandHitbox then
 		ApplyHitbox(target)
 	end
@@ -686,6 +735,7 @@ local function EngageTarget(root, target, tool)
 			if elapsed >= 5 then
 				enemyIgnore[target] = now + 10
 				lastTarget = nil
+				activeCombatTarget = nil
 				NotifyEvery("skipmob", 5, "farm", "NPC took no damage, switching target", 2)
 				return
 			elseif elapsed >= 0.8 and now - lastAdjustTime >= 0.35 then
@@ -714,7 +764,7 @@ end
 
 local function FarmLevel(root)
 	local quest = CONFIG.QuestMode == "Manual" and CONFIG.ManualQuest or GetBestQuest()
-	if not quest then return end
+	if not quest then activeCombatTarget = nil return end
 	StartQuest(quest)
 	local tool = EquipTool()
 
@@ -733,6 +783,7 @@ local function FarmLevel(root)
 	local target = FindEnemy(quest.Enemy, root)
 	if not target then
 		lastTarget = nil
+		activeCombatTarget = nil
 		Patrol(root, quest.Enemy)
 		return
 	end
@@ -742,6 +793,7 @@ end
 
 local function FarmBoss(root)
 	if not CONFIG.SelectedBoss then
+		activeCombatTarget = nil
 		NotifyEvery("noboss_sel", 15, "boss", "Select a boss in Autofarm -> Boss Farm", 3)
 		return
 	end
@@ -763,6 +815,7 @@ local function FarmBoss(root)
 	local target = FindEnemy(CONFIG.SelectedBoss, root)
 	if not target then
 		lastTarget = nil
+		activeCombatTarget = nil
 		local spawnPos = GetSpawnPosition(CONFIG.SelectedBoss)
 		if spawnPos then
 			StopPatrol()
@@ -782,7 +835,7 @@ end
 local function KillAura(root)
 	if not killAuraOrigin then killAuraOrigin = root.Position end
 	local enemies = workspace:FindFirstChild("Enemies")
-	if not enemies then return end
+	if not enemies then activeCombatTarget = nil return end
 
 	local now = os.clock()
 	local best, bestDist = nil, math.huge
@@ -801,6 +854,7 @@ local function KillAura(root)
 
 	if not best then
 		lastTarget = nil
+		activeCombatTarget = nil
 		NotifyEvery("killaura_wait", 15, "farm", "Kill Aura: waiting for nearby mobs", 3)
 		return
 	end
@@ -1030,6 +1084,7 @@ end)
 
 LocalPlayer.CharacterAdded:Connect(function()
 	lastTarget = nil
+	activeCombatTarget = nil
 	killAuraOrigin = nil
 	hoverAdjustment = 0
 	Notify("info", "Character respawned", 2)
@@ -1045,10 +1100,25 @@ task.spawn(function()
 	end)
 end)
 
--- ================= MAIN LOOP =================
+-- ================= MAIN LOOPS =================
+-- High-frequency attack loop every frame while Auto Farm / Boss / KillAura has an active target
+RunService.RenderStepped:Connect(function()
+	if not CONFIG.FastAttack then return end
+	if not (CONFIG.AutoFarm or CONFIG.AutoBoss or CONFIG.KillAura) then return end
+	local target = activeCombatTarget
+	if not target or not target.Parent or not IsAliveEnemy(target, os.clock()) then return end
+	local root, char = GetRoot()
+	if not root or not char then return end
+	local tool = char:FindFirstChildOfClass("Tool")
+	if tool then
+		Attack(tool)
+	end
+end)
+
 RunService.Heartbeat:Connect(function()
 	local now = os.clock()
-	if now - lastUpdate < CONFIG.UpdateDelay then return end
+	local effectiveDelay = CONFIG.FastAttack and 0.01 or CONFIG.UpdateDelay
+	if now - lastUpdate < effectiveDelay then return end
 	lastUpdate = now
 
 	if CONFIG.AutoStats then AutoStats() end
@@ -1062,9 +1132,9 @@ RunService.Heartbeat:Connect(function()
 	end
 
 	local root = GetRoot()
-	if not root then return end
-	if CONFIG.AutoKenFarm and AutoKenFarm(root) then return end
-	if CONFIG.AutoChest and AutoChest(root) then return end
+	if not root then activeCombatTarget = nil return end
+	if CONFIG.AutoKenFarm and AutoKenFarm(root) then activeCombatTarget = nil return end
+	if CONFIG.AutoChest and AutoChest(root) then activeCombatTarget = nil return end
 	if CONFIG.KillAura then
 		KillAura(root)
 		return
@@ -1073,7 +1143,11 @@ RunService.Heartbeat:Connect(function()
 		FarmBoss(root)
 		return
 	end
-	if CONFIG.AutoFarm then FarmLevel(root) end
+	if CONFIG.AutoFarm then
+		FarmLevel(root)
+		return
+	end
+	activeCombatTarget = nil
 end)
 
 -- ================= MODERN MINIMALIST INTERFACE =================
@@ -1613,6 +1687,7 @@ ConfigToggle("Auto Farm Level", "AutoFarm", function(on)
 	ResetQuest()
 	hoverAdjustment = 0
 	if not on then
+		activeCombatTarget = nil
 		StopPatrol()
 		if not CONFIG.AutoBoss and not CONFIG.KillAura then RestoreHitboxes() end
 	end
@@ -1738,6 +1813,18 @@ end
 ActionButton("Refresh Weapon List", nil, RefreshWeaponList)
 
 Section("Safe Distance, Speed & Hitbox")
+ConfigToggle("Fast Attack (Max Speed)", "FastAttack")
+InputRow("Hits Per Tick (1 - 10)", tostring(CONFIG.FastAttackHits), "1 - 10", function(box)
+	local n = tonumber(box.Text)
+	if n and n >= 1 and n <= 10 then
+		CONFIG.FastAttackHits = math.floor(n)
+		Notify("farm", "Hits per tick: " .. CONFIG.FastAttackHits, 3)
+	else
+		Notify("info", "Use a value between 1 and 10", 3)
+	end
+	box.Text = tostring(CONFIG.FastAttackHits)
+end, function() return tostring(CONFIG.FastAttackHits) end)
+
 ConfigToggle("Expand NPC Hitbox", "ExpandHitbox", function(on)
 	if not on then RestoreHitboxes() end
 end)
@@ -1764,13 +1851,13 @@ InputRow("Safe Farm Height (studs)", tostring(CONFIG.FarmHeight), "2.5 - 20", fu
 	box.Text = tostring(CONFIG.FarmHeight)
 end, function() return tostring(CONFIG.FarmHeight) end)
 
-InputRow("Attack Delay (s)", tostring(CONFIG.M1Cooldown), "0.05 - 0.5", function(box)
+InputRow("Attack Delay (s)", tostring(CONFIG.M1Cooldown), "0 - 0.5", function(box)
 	local n = tonumber(box.Text)
-	if n and n >= 0.05 and n <= 0.5 then
+	if n and n >= 0 and n <= 0.5 then
 		CONFIG.M1Cooldown = n
 		Notify("farm", "Attack delay: " .. n .. "s", 3)
 	else
-		Notify("info", "Use a value between 0.05 and 0.5", 3)
+		Notify("info", "Use a value between 0 and 0.5", 3)
 	end
 	box.Text = tostring(CONFIG.M1Cooldown)
 end, function() return tostring(CONFIG.M1Cooldown) end)
@@ -1779,6 +1866,7 @@ Section("Boss Farm")
 ConfigToggle("Auto Farm Boss", "AutoBoss", function(on)
 	hoverAdjustment = 0
 	if not on then
+		activeCombatTarget = nil
 		StopPatrol()
 		if not CONFIG.AutoFarm and not CONFIG.KillAura then RestoreHitboxes() end
 	end
@@ -1833,6 +1921,7 @@ ConfigToggle("Kill Aura (Nearby Mobs)", "KillAura", function(on)
 		local root = GetRoot()
 		killAuraOrigin = root and root.Position or nil
 	else
+		activeCombatTarget = nil
 		StopPatrol()
 		if not CONFIG.AutoFarm and not CONFIG.AutoBoss then RestoreHitboxes() end
 	end
